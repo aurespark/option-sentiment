@@ -10,6 +10,8 @@ curl.exe -fs -o nul --max-time 2 "%URL%api/snapshot"
 if errorlevel 1 goto :setup
 echo Already running. Opening %URL%
 start "" "%URL%"
+echo If the browser did not open, go to %URL% yourself.
+pause
 exit /b 0
 
 :setup
