@@ -1,0 +1,2 @@
+# cmd.exe 需要 CRLF，否則 goto / 標籤在某些情況下會解析失敗
+*.bat text eol=crlf

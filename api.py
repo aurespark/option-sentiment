@@ -1,7 +1,8 @@
 """階段 3：API。同一個程序內在背景執行緒跑 collector，前台跑 FastAPI。
 
-啟動（XQ 須已開啟）：.venv\\Scripts\\python api.py   → 畫面 http://127.0.0.1:8000/，API 文件 /docs
-前端要先建置一次：cd web; npm install; npm run build
+啟動（XQ 須已開啟）：雙擊 start.bat（一鍵：建置、啟動、開瀏覽器），
+或手動 .venv\\Scripts\\python api.py   → 畫面 http://127.0.0.1:8000/，API 文件 /docs
+前端要先建置一次：cd web; npm install; npm run build（start.bat 會自動做）
 只綁 127.0.0.1，沒有登入機制；不要改成對外開放。
 """
 import argparse
@@ -280,6 +281,20 @@ def create_app(cfg, src):
     return app
 
 
+def ensure_port_free(port):
+    """啟動 collector（開始 DDE 訂閱）之前先確認 port 沒被占用。
+    否則第二份程式會先訂閱一輪、才在 uvicorn 綁 port 時失敗，白白消耗 XQ 訂閱數。"""
+    import socket
+
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            raise SystemExit(f"127.0.0.1:{port} 已被占用：系統可能已經在執行，不要重複啟動。"
+                             f"請開 http://127.0.0.1:{port}/")
+    # shortcut: 檢查後放開、uvicorn 再綁，中間有極小競態；同機手動啟動可接受
+
+
 def main():
     import uvicorn
 
@@ -294,12 +309,15 @@ def main():
     cfg = load_config(a.config)
     if a.db:
         cfg["paths"]["db"] = a.db
+    ensure_port_free(a.port)
     col = LiveCollector(copy.deepcopy(cfg), Store(cfg["paths"]["db"]))
     col.stop_on_console_close()
     th = threading.Thread(target=col.run, name="collector", daemon=True)
     th.start()
     if not col.ready.wait(30):
-        raise SystemExit("collector 30 秒內沒有啟動完成")
+        col.stop.set()  # 先讓 collector 斷開 DDE 再結束，不要直接殺掉執行緒留殘留訂閱
+        th.join(10)
+        raise SystemExit("collector 30 秒內沒有啟動完成，已停止並斷開 DDE")
     app = create_app(cfg, col)
     # 網頁開著的 WebSocket 不擋停止；Claude 終端機分頁送不到 Ctrl+C，所以另開 PUT /api/shutdown
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, timeout_graceful_shutdown=3))
@@ -308,7 +326,9 @@ def main():
         server.run()
     finally:
         col.stop.set()
-        th.join(5)
+        th.join(10)  # 等 collector 斷開 DDE 再結束；正常不到 1 秒，卡住時寧可多等也不要留殘留訂閱
+        if th.is_alive():
+            print("警告：collector 10 秒內未結束，XQ 端可能留有 DDE 訂閱；若之後連不上請重開 XQ")
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from api import create_app
+from api import create_app, ensure_port_free
 from engine import Engine
 from store import Store
 from tests.test_engine import CFG, MON, TOP, at, fake_quotes, run
@@ -100,6 +100,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # 3-4 只綁 localhost
     assert 'host="127.0.0.1"' in (Path(__file__).parent.parent / "api.py").read_text(encoding="utf-8")
+
+    # port 已被占用時要在 DDE 訂閱前就擋下（防雙開消耗 XQ 訂閱數）
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        try:
+            ensure_port_free(port)
+            raise AssertionError("port 被占用應該要擋下")
+        except SystemExit:
+            pass
+    ensure_port_free(port)  # 放開後可以通過
     store.db.close()  # Windows 不能刪除開著的檔案
 
 print("PASS")

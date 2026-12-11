@@ -7,43 +7,111 @@
 import argparse
 import csv
 import json
+import sys
 import threading
 import time
 import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from engine import Engine
+from engine import Engine, in_vol_window
 from store import Store
+
+RETRY_SECONDS = 10   # advise/unadvise 失敗的 item 多久重試一次
+STALL_SECONDS = 60   # 交易時段內多久沒收到任何報價，視為訂閱已默默失效
+RECONNECT_MAX = 60   # 重連退避上限（秒）
+
+
+def stalled(now, now_ts, last_data, last_watchdog):
+    """連線還在、但報價停了。只在交易時段判斷（週末/假日沒報價是正常的）；
+    last_watchdog 之後要有新資料進來，才允許下一次看門狗重連，避免假日整天重連。"""
+    if not last_data or last_data <= last_watchdog or now_ts - last_data < STALL_SECONDS:
+        return False
+    wd = now.weekday()  # 夜盤是週一到週五晚上，延續到隔天 05:00（週六凌晨也算）
+    return in_vol_window(now.time()) and (wd < 5 or (wd == 5 and now.hour < 5))
+
+
+def _single_instance():
+    """Windows named mutex：同一時間只允許一個 collector。
+    雙開會把每個 item 訂閱兩份，XQ 訂閱數累積到上限就拒絕所有 DDE（交接文件第 3 節）。"""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = k32.CreateMutexW(None, False, "Local\\option-sentiment-collector")
+    if handle and k32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        k32.CloseHandle(handle)
+        raise SystemExit("系統已經在執行，不要重複啟動（會讓 XQ 的 DDE 訂閱變兩份）。"
+                         "請用已開啟的 http://127.0.0.1:8000/")
+    return handle
 
 
 class Subscriber:
-    """把 Engine 要的 item 集合同步到 DDE：多的退訂、少的先 request 取初值再 advise。"""
+    """把 Engine 要的 item 集合同步到 DDE：多的退訂、少的先 request 取初值再 advise。
 
-    def __init__(self, client, quotes, store):
-        self.c, self.q, self.store, self.items, self.wanted = client, quotes, store, set(), set()
+    items 只記「真的訂成功」的 item。advise/unadvise 失敗的不假裝完成，
+    留在 pending 裡由 collector 每 RETRY_SECONDS 秒重試（舊版失敗就不再訂，
+    那個 item 會整天沒報價）。"""
+
+    def __init__(self, client, quotes, store, should_stop=None):
+        self.c, self.q, self.store = client, quotes, store
+        self.items, self.wanted = set(), set()
+        self.should_stop = should_stop or (lambda: False)
+        self._failed = frozenset()  # 上次失敗集合，相同就不重複寫 log
+
+    @property
+    def pending(self):
+        return (self.wanted - self.items) | (self.items - self.wanted)
 
     def __call__(self, wanted):
+        self.wanted = set(wanted)
         if self.c.hconv is None:  # 斷線中：記下來，重連後 resync
             self.items = set()
-            self.wanted = set(wanted)
             return
-        for it in self.items - wanted:
-            self.c.unadvise(it)
-            self.q.pop(it, None)
         failed = []
-        for it in sorted(wanted - self.items):
+        for it in sorted(self.items - self.wanted):
+            if self.should_stop():  # 停止中不要再做數百次交易，close() 會斷開整條對話
+                return
+            if self.c.unadvise(it):
+                self.items.discard(it)
+                self.q.pop(it, None)
+            else:
+                failed.append(it)  # 還訂著，留著下次再退
+        for it in sorted(self.wanted - self.items):
+            if self.should_stop():
+                return
             v = self.c.request(it)  # advise 不一定立刻推送目前值，先取一次
             if v is not None:
                 self.q[it] = v
-            if not self.c.advise(it):
+            else:
+                self.q.pop(it, None)  # 取不到初值就清掉舊值，不要拿過期報價當即時值
+            if self.c.advise(it):
+                self.items.add(it)
+            else:
                 failed.append(it)
-        if failed:
-            self.store.log("dde", "WARNING", f"advise 失敗 {len(failed)} 個：{failed[:10]}")
-        self.items, self.wanted = set(wanted), set(wanted)
+        failed = frozenset(failed)
+        if failed != self._failed:
+            if failed:
+                self.store.log("dde", "WARNING",
+                               f"訂閱/退訂失敗 {len(failed)} 個（{self.c.err()}），{RETRY_SECONDS} 秒後重試："
+                               f"{sorted(failed)[:10]}")
+            elif self._failed:
+                self.store.log("dde", "INFO", "訂閱已全部成功")
+            self._failed = failed
+
+    def retry(self):
+        if self.pending and self.c.hconv is not None:
+            self(self.wanted)
 
     def resync(self):
         self.items = set()
+        for it in list(self.q):  # 重連後不要留著斷線前的舊報價
+            if it not in self.wanted:
+                self.q.pop(it)
         self(self.wanted)
 
 
@@ -52,6 +120,7 @@ class LiveCollector:
     API 從其他執行緒讀 quotes / engine.latest / status，只讀不寫。"""
 
     def __init__(self, cfg, store):
+        self._mutex = _single_instance()  # 雙開先擋下，不要等訂閱兩份才發現
         self.cfg, self.store = cfg, store
         self.quotes, self.engine = {}, None
         self.status = {"connected": False, "last_data": None}
@@ -67,23 +136,48 @@ class LiveCollector:
 
         cfg, store = self.cfg, self.store
         client = DdeClient(cfg["dde"]["service"], cfg["dde"]["topic"], self._on_data)
-        connected = client.connect()
-        store.log("dde", "INFO" if connected else "ERROR",
-                  f"{'已連線' if connected else '連不到'} {cfg['dde']['service']}|{cfg['dde']['topic']}")
-        sub = Subscriber(client, self.quotes, store)
-        self.engine = Engine(cfg, store, self.quotes, sub, fetch_top=lambda: parse_top(fetch_html()))
-        self.ready.set()
-        last, last_retry = None, time.monotonic()
         try:
+            connected = client.connect()
+            store.log("dde", "INFO" if connected else "ERROR",
+                      f"{'已連線' if connected else '連不到'} {cfg['dde']['service']}|{cfg['dde']['topic']}"
+                      + ("" if connected else f"（{client.err()}），會自動重連。XQ 是否已開啟並登入？"))
+            sub = Subscriber(client, self.quotes, store, should_stop=self.stop.is_set)
+            self.engine = Engine(cfg, store, self.quotes, sub, fetch_top=lambda: parse_top(fetch_html()))
+            self.ready.set()
+            last = None
+            retry_at = time.monotonic() + 5      # 下次重連時間
+            backoff = 5                          # 重連間隔，失敗就加倍到 RECONNECT_MAX
+            pending_at = time.monotonic() + RETRY_SECONDS
+            was_connected, last_watchdog = connected, 0.0
             while not self.stop.is_set():
                 client.pump()
+                now = datetime.now().replace(microsecond=0)
+                mono = time.monotonic()
+                if client.hconv is not None and stalled(now, time.time(), self.status["last_data"], last_watchdog):
+                    # 連線還在但報價停了：訂閱可能已失效，斷開重連一次（資料恢復前不重複）
+                    last_watchdog = time.time()
+                    store.log("dde", "WARNING", f"交易時段 {STALL_SECONDS} 秒沒有報價，斷開並重新連線訂閱")
+                    client.disconnect()
+                    retry_at, backoff, was_connected = mono, 5, False
                 self.status["connected"] = client.hconv is not None
-                if client.hconv is None and time.monotonic() - last_retry >= 5:
-                    last_retry = time.monotonic()
+                if was_connected and client.hconv is None:
+                    store.log("dde", "WARNING", "DDE 斷線，自動重連中（XQ 關閉或重開時屬正常）")
+                    retry_at = min(retry_at, mono + backoff)
+                was_connected = client.hconv is not None
+                if client.hconv is None and mono >= retry_at and not self.stop.is_set():
                     if client.connect():
                         store.log("dde", "INFO", "重新連線成功，重新訂閱")
+                        backoff, was_connected = 5, True
+                        self.status["connected"] = True
                         sub.resync()
-                now = datetime.now().replace(microsecond=0)
+                        pending_at = mono + RETRY_SECONDS
+                    else:
+                        backoff = min(backoff * 2, RECONNECT_MAX)
+                        retry_at = mono + backoff
+                        store.log("dde", "WARNING", f"重連失敗（{client.err()}），{backoff} 秒後再試")
+                elif client.hconv is not None and mono >= pending_at:
+                    pending_at = mono + RETRY_SECONDS
+                    sub.retry()  # 之前 advise/unadvise 失敗的 item
                 if now != last:
                     last = now
                     try:
@@ -95,6 +189,10 @@ class LiveCollector:
             client.close()
             store.log("dde", "INFO", "已斷開 DDE（XQ 端訂閱一併結束）")
             store.commit()
+            if self._mutex:
+                import ctypes
+                ctypes.windll.kernel32.CloseHandle(self._mutex)
+                self._mutex = None
             self.done.set()
 
     def stop_on_console_close(self):

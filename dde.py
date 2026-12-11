@@ -15,7 +15,9 @@ XTYP_ADVSTOP = 0x8040
 XTYP_REQUEST = 0x20B0
 XTYP_DISCONNECT = 0x80C2
 DDE_FACK = 0x8000
-TIMEOUT_MS = 5000
+# 本機 DDE 正常是毫秒級。5 秒 × 數百個 item 會讓停止程式來不及斷開（見交接文件第 3 節），
+# 逾時失敗的 advise 由 collector 重試，所以這裡不用等太久。
+TIMEOUT_MS = 2000
 
 CALLBACK = ctypes.WINFUNCTYPE(H, wt.UINT, wt.UINT, H, H, H, H, ctypes.c_size_t, ctypes.c_size_t)
 
@@ -34,6 +36,7 @@ u32.DdeClientTransaction.restype = H
 u32.DdeGetData.argtypes = [H, ctypes.c_void_p, wt.DWORD, wt.DWORD]
 u32.DdeGetData.restype = wt.DWORD
 u32.DdeFreeDataHandle.argtypes = [H]
+u32.DdeFreeStringHandle.argtypes = [wt.DWORD, H]
 u32.DdeGetLastError.argtypes = [wt.DWORD]
 u32.DdeGetLastError.restype = wt.UINT
 u32.PeekMessageA.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
@@ -51,6 +54,7 @@ class DdeClient:
         self.service, self.topic, self.on_data = service, topic, on_data
         self.inst = wt.DWORD(0)
         self.hconv = None
+        self._closed = False
         self._cb = CALLBACK(self._callback)  # 保留參考，避免被 GC 後 DDEML 呼叫到已釋放的函式
         rc = u32.DdeInitializeA(ctypes.byref(self.inst), self._cb, APPCMD_CLIENTONLY, 0)
         if rc != 0:
@@ -59,22 +63,34 @@ class DdeClient:
 
     def hsz(self, s):
         if s not in self._hsz:
-            self._hsz[s] = u32.DdeCreateStringHandleA(self.inst, s.encode("cp950"), CP_WINANSI)
+            h = u32.DdeCreateStringHandleA(self.inst, s.encode("cp950"), CP_WINANSI)
+            if not h:  # 失敗的 handle 不能 cache，否則這個 item 永遠訂不到
+                raise OSError(f"DdeCreateStringHandle 失敗（{s}）：{self.err()}")
+            self._hsz[s] = h
         return self._hsz[s]
 
     def name(self, hsz):
         buf = ctypes.create_string_buffer(256)
         u32.DdeQueryStringA(self.inst, hsz, buf, 256, CP_WINANSI)
-        return buf.value.decode("cp950")
+        return buf.value.decode("cp950", errors="replace")
 
     def err(self):
         return f"DMLERR={u32.DdeGetLastError(self.inst):#x}"
 
     def connect(self):
+        if self.hconv:  # 已連線就不要再開第二條對話，XQ 端訂閱會變兩份
+            return True
         self.hconv = u32.DdeConnect(self.inst, self.hsz(self.service), self.hsz(self.topic), None)
         return bool(self.hconv)
 
+    def disconnect(self):
+        if self.hconv:
+            u32.DdeDisconnect(self.hconv)
+            self.hconv = None
+
     def _transact(self, item, xtyp):
+        if not self.hconv:
+            return None
         res = wt.DWORD(0)
         return u32.DdeClientTransaction(None, 0, self.hconv, self.hsz(item), CF_TEXT, xtyp, TIMEOUT_MS, ctypes.byref(res))
 
@@ -96,6 +112,8 @@ class DdeClient:
     @staticmethod
     def _read(hdata):
         n = u32.DdeGetData(hdata, None, 0, 0)
+        if n <= 0:
+            return b""
         buf = ctypes.create_string_buffer(n)
         u32.DdeGetData(hdata, buf, n, 0)
         return buf.raw
@@ -104,21 +122,29 @@ class DdeClient:
         try:
             if xtyp == XTYP_ADVDATA:
                 self.on_data(self.name(hsz2), decode(self._read(hdata)) if hdata else "")
-                return DDE_FACK
-            if xtyp == XTYP_DISCONNECT:
+            elif xtyp == XTYP_DISCONNECT:
                 self.hconv = None
         except Exception as e:  # callback 內的例外不能往外丟，否則 DDEML 會卡住
             print(f"callback 例外：{e!r}", file=sys.stderr)
-        return 0
+        # ADVDATA 一律 ACK：處理失敗也不要讓 XQ 以為沒收到而重送/停送
+        return DDE_FACK if xtyp == XTYP_ADVDATA else 0
 
-    def pump(self):
-        # DDEML 的 callback 只會在建立 instance 的執行緒處理訊息時被呼叫
+    def pump(self, max_messages=5000):
+        # DDEML 的 callback 只會在建立 instance 的執行緒處理訊息時被呼叫。
+        # 上限避免報價洪水時 pump 永遠跑不完、每秒 tick 被餓死；剩下的下一輪再處理。
         msg = wt.MSG()
-        while u32.PeekMessageA(ctypes.byref(msg), None, 0, 0, 1):
+        for _ in range(max_messages):
+            if not u32.PeekMessageA(ctypes.byref(msg), None, 0, 0, 1):
+                break
             u32.TranslateMessage(ctypes.byref(msg))
             u32.DispatchMessageA(ctypes.byref(msg))
 
     def close(self):
-        if self.hconv:
-            u32.DdeDisconnect(self.hconv)
+        if self._closed:
+            return
+        self._closed = True
+        self.disconnect()  # 結束對話，XQ 端的 advise 訂閱一併釋放
+        for h in self._hsz.values():  # 價平換檔累積的 HSZ 不釋放會一直佔著
+            u32.DdeFreeStringHandle(self.inst, h)
+        self._hsz.clear()
         u32.DdeUninitialize(self.inst)
