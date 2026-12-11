@@ -21,6 +21,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
@@ -141,8 +142,12 @@ def snapshot(cfg, src):
 
 
 # ---- App ----
+class Utf8JSONResponse(JSONResponse):
+    media_type = "application/json; charset=utf-8"  # 不寫 charset 時 PowerShell 5.1 會把中文訊息解成亂碼
+
+
 def create_app(cfg, src):
-    app = FastAPI(title="選擇權市場情緒系統")
+    app = FastAPI(title="選擇權市場情緒系統", default_response_class=Utf8JSONResponse)
     db_path = cfg["paths"]["db"]
 
     def query(sql, args=()):

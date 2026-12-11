@@ -32,7 +32,9 @@ export function liveState(wsOpen, snap) {
   if (!wsOpen) return { level: 'down', text: '後端斷線，重新連線中' }
   if (!snap) return { level: 'warn', text: '等待資料' }
   if (!snap.connected) return { level: 'down', text: 'XQ DDE 斷線' }
-  if (snap.data_age == null || snap.data_age > STALE_SECONDS)
-    return { level: 'warn', text: `報價 ${snap.data_age == null ? '尚未' : Math.round(snap.data_age) + ' 秒未'}更新` }
+  if (snap.data_age == null) return { level: 'warn', text: 'XQ 連上了但沒給報價，請確認登入，必要時重開 XQ' }
+  if (snap.data_age > 60) return { level: 'warn', text: `報價 ${Math.round(snap.data_age)} 秒未更新，請確認 XQ 登入狀態` }
+  if (snap.data_age > STALE_SECONDS)
+    return { level: 'warn', text: `報價 ${Math.round(snap.data_age)} 秒未更新` }
   return { level: 'ok', text: '即時' }
 }

@@ -29,7 +29,9 @@ with tempfile.TemporaryDirectory() as tmp:
     stopped = []
     app.state.shutdown = lambda: stopped.append(1)
     assert c.post("/api/shutdown").status_code == 405 and c.get("/api/shutdown").status_code in (404, 405) and not stopped
-    assert c.put("/api/shutdown").status_code == 202 and stopped == [1]
+    r = c.put("/api/shutdown")
+    assert r.status_code == 202 and stopped == [1]
+    assert "charset=utf-8" in r.headers["content-type"]  # PowerShell 5.1 才不會把中文解成亂碼
     day = dict(start="2026-12-07T09:00:00", end="2026-12-07T11:00:00")
 
     # 3-1 REST：格式固定、不合法參數回 4xx

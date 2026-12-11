@@ -164,8 +164,9 @@ class Engine:
 
     def task_spot_close(self, now):
         v = parse_number(self.q.get(SPOT))
-        if v is None or v <= 0:
-            raise ValueError(f"現貨價格無效：{self.q.get(SPOT)!r}")
+        if v is None or v <= 0:  # 收盤後才啟動又沒報價時補跑到這裡，記不到就跳過，不要當計算錯誤嚇人
+            self.store.log("spot_close", "WARNING", "沒有現貨價格，跳過記錄收盤價", now)
+            return
         self.store.set_daily(now.date(), "spot_close", v)
 
     def task_export_day(self, now):

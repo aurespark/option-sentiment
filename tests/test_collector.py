@@ -78,14 +78,26 @@ sub2 = Subscriber(c2, q2, Store(":memory:"), should_stop=lambda: len(c2.advised)
 sub2({"A", "B", "C"})
 assert len(c2.advised) == 1 and sub2.pending == {"B", "C"}
 
-# 看門狗：交易時段停滯才重連；週末不算；重連後沒新資料不重複觸發
+# 全部 item 都取不到值：寫一次 ERROR 診斷；恢復後寫 INFO
+c3, store3 = FakeClient(), Store(":memory:")
+sub3 = Subscriber(c3, {}, store3)
+sub3({f"I{i}" for i in range(12)})
+sub3.retry()  # 已訂成功、沒有 pending，不應重複寫 log
+assert [lv for lv, _ in logs(store3)] == ["ERROR"], logs(store3)
+c3.values["I0"] = "1"
+sub3.resync()
+assert [lv for lv, _ in logs(store3)] == ["ERROR", "INFO"], logs(store3)
+
+# 看門狗：交易時段停滯才重連；週末不算；從沒資料也要觸發，但重連後拉長間隔
 mon_10am = datetime(2026, 12, 7, 10, 0)    # 星期一
 sat_2am = datetime(2026, 12, 12, 2, 0)     # 星期六凌晨（週五夜盤延續）
 sun_10am = datetime(2026, 12, 13, 10, 0)   # 星期日
 assert stalled(mon_10am, 1000, 900, 0)             # 100 秒沒資料
 assert not stalled(mon_10am, 1000, 990, 0)         # 只停 10 秒
-assert not stalled(mon_10am, 1000, None, 0)        # 從沒收到過（可能還沒開盤/假日）
-assert not stalled(mon_10am, 1000, 900, 950)       # 看門狗已重連、之後沒新資料
+assert stalled(mon_10am, 1000, None, 0, connected_since=900)       # 連上 100 秒從沒資料（XQ 不給值）
+assert not stalled(mon_10am, 1000, None, 0, connected_since=990)   # 剛連上，先等
+assert not stalled(mon_10am, 1000, 900, 950, connected_since=960)  # 看門狗已重連、之後沒新資料
+assert stalled(mon_10am, 2000, 900, 950, connected_since=960)      # 隔了 10 分鐘仍沒資料 → 再試
 assert stalled(mon_10am, 2000, 1900, 950)          # 資料恢復後又停滯 → 再觸發
 assert stalled(sat_2am, 1000, 900, 0)
 assert not stalled(sun_10am, 1000, 900, 0)

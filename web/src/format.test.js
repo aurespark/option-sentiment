@@ -38,6 +38,7 @@ test('4-2 斷線狀態', () => {
   expect(liveState(true, null).level).toBe('warn')
   expect(liveState(true, { ...ok, connected: false }).level).toBe('down')
   expect(liveState(true, { ...ok, data_age: 30 })).toEqual({ level: 'warn', text: '報價 30 秒未更新' })
-  expect(liveState(true, { ...ok, data_age: null }).text).toBe('報價 尚未更新')
+  expect(liveState(true, { ...ok, data_age: null }).text).toContain('沒給報價')
+  expect(liveState(true, { ...ok, data_age: 120 }).text).toContain('確認 XQ')
   expect(liveState(true, ok).level).toBe('ok')
 })

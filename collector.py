@@ -19,16 +19,22 @@ from store import Store
 
 RETRY_SECONDS = 10   # advise/unadvise 失敗的 item 多久重試一次
 STALL_SECONDS = 60   # 交易時段內多久沒收到任何報價，視為訂閱已默默失效
+STALL_RETRY = 600    # 看門狗重連後還是沒報價，下一次重連至少隔這麼久（避免假日整天重連）
 RECONNECT_MAX = 60   # 重連退避上限（秒）
 
 
-def stalled(now, now_ts, last_data, last_watchdog):
-    """連線還在、但報價停了。只在交易時段判斷（週末/假日沒報價是正常的）；
-    last_watchdog 之後要有新資料進來，才允許下一次看門狗重連，避免假日整天重連。"""
-    if not last_data or last_data <= last_watchdog or now_ts - last_data < STALL_SECONDS:
-        return False
+def stalled(now, now_ts, last_data, last_watchdog, connected_since=0):
+    """連線還在、但報價停了（或從來沒來過：XQ 接受對話卻不給值，2026-12-11 實測）。
+    只在交易時段判斷（週末/假日沒報價是正常的）。資料曾經流動過就停滯 60 秒觸發；
+    從沒資料、或看門狗重連後仍沒資料，則拉長到 STALL_RETRY 才再試，避免整天重連
+    反而把 XQ 訂閱數耗掉。"""
     wd = now.weekday()  # 夜盤是週一到週五晚上，延續到隔天 05:00（週六凌晨也算）
-    return in_vol_window(now.time()) and (wd < 5 or (wd == 5 and now.hour < 5))
+    if not (in_vol_window(now.time()) and (wd < 5 or (wd == 5 and now.hour < 5))):
+        return False
+    if last_data and last_data > last_watchdog:
+        return now_ts - last_data >= STALL_SECONDS
+    start = max(connected_since or 0, last_watchdog or 0)
+    return bool(start) and now_ts - start >= (STALL_RETRY if last_watchdog else STALL_SECONDS)
 
 
 def _single_instance():
@@ -62,6 +68,7 @@ class Subscriber:
         self.items, self.wanted = set(), set()
         self.should_stop = should_stop or (lambda: False)
         self._failed = frozenset()  # 上次失敗集合，相同就不重複寫 log
+        self._no_values = False     # 上次同步是否全部 request 都回 None（只寫一次 log）
 
     @property
     def pending(self):
@@ -81,18 +88,31 @@ class Subscriber:
                 self.q.pop(it, None)
             else:
                 failed.append(it)  # 還訂著，留著下次再退
+        added = got = 0
         for it in sorted(self.wanted - self.items):
             if self.should_stop():
                 return
+            added += 1
             v = self.c.request(it)  # advise 不一定立刻推送目前值，先取一次
             if v is not None:
                 self.q[it] = v
+                got += 1
             else:
                 self.q.pop(it, None)  # 取不到初值就清掉舊值，不要拿過期報價當即時值
             if self.c.advise(it):
                 self.items.add(it)
             else:
                 failed.append(it)
+        # 全部 item 都取不到值不是個別商品沒成交，是 XQ 不給值（未登入或殘留訂閱卡住）
+        no_values = added >= 10 and got == 0
+        if no_values and not self._no_values:
+            self.store.log("dde", "ERROR",
+                           f"XQ 連上了但 {added} 個 item 全部取不到值：請確認 XQ 已登入且報價有跳動，"
+                           "必要時完全關閉 XQ 再重開（殘留訂閱卡住時只能這樣恢復）")
+        elif got and self._no_values:
+            self.store.log("dde", "INFO", "XQ 報價恢復")
+        if added:
+            self._no_values = no_values
         failed = frozenset(failed)
         if failed != self._failed:
             if failed:
@@ -149,25 +169,29 @@ class LiveCollector:
             backoff = 5                          # 重連間隔，失敗就加倍到 RECONNECT_MAX
             pending_at = time.monotonic() + RETRY_SECONDS
             was_connected, last_watchdog = connected, 0.0
+            connected_since = time.time() if connected else 0.0
             while not self.stop.is_set():
                 client.pump()
                 now = datetime.now().replace(microsecond=0)
                 mono = time.monotonic()
-                if client.hconv is not None and stalled(now, time.time(), self.status["last_data"], last_watchdog):
-                    # 連線還在但報價停了：訂閱可能已失效，斷開重連一次（資料恢復前不重複）
+                if client.hconv is not None and stalled(now, time.time(), self.status["last_data"],
+                                                        last_watchdog, connected_since):
+                    # 連線還在但報價停了/從沒來過：訂閱可能已失效，斷開重連
                     last_watchdog = time.time()
-                    store.log("dde", "WARNING", f"交易時段 {STALL_SECONDS} 秒沒有報價，斷開並重新連線訂閱")
+                    store.log("dde", "WARNING",
+                              "交易時段沒有報價進來（XQ 可能未登入或殘留訂閱卡住），斷開並重新連線訂閱；"
+                              f"若仍無報價，{STALL_RETRY // 60} 分鐘後再試，期間請確認 XQ 狀態")
                     client.disconnect()
-                    retry_at, backoff, was_connected = mono, 5, False
+                    retry_at, backoff, was_connected, connected_since = mono, 5, False, 0.0
                 self.status["connected"] = client.hconv is not None
                 if was_connected and client.hconv is None:
                     store.log("dde", "WARNING", "DDE 斷線，自動重連中（XQ 關閉或重開時屬正常）")
-                    retry_at = min(retry_at, mono + backoff)
+                    retry_at, connected_since = min(retry_at, mono + backoff), 0.0
                 was_connected = client.hconv is not None
                 if client.hconv is None and mono >= retry_at and not self.stop.is_set():
                     if client.connect():
                         store.log("dde", "INFO", "重新連線成功，重新訂閱")
-                        backoff, was_connected = 5, True
+                        backoff, was_connected, connected_since = 5, True, time.time()
                         self.status["connected"] = True
                         sub.resync()
                         pending_at = mono + RETRY_SECONDS
