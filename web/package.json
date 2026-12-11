@@ -1,0 +1,20 @@
+{
+  "name": "option-sentiment-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@master/ui": "2.3.3",
+    "echarts": "^6.1.0",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,45 @@
+# Collector 預設設定（對應 v6.1 的 Config、Dashboard!L4/K7、Option_data 權重表）。直接改本檔要重啟才生效；
+# 從網頁（API PUT /api/config）改的會存到 paths.settings，下一秒就套用。
+
+[dde]
+service = "XQCTS"   # 中信版 XQ；v6.1 原本是 XQFAP
+topic = "Quote"
+
+[futures]
+near = "12"         # Config!B5 近月
+far = "01"          # Config!B6 遠月
+
+[options]
+contract = "週三"   # Dashboard!L4：週三 / 週五
+levels = 11         # Config!B16 每組檔數
+step = 50           # Config!B20 履約價間距
+custom_atm = 0      # Dashboard!K7 自定價平；0 = 跟判斷價平相同
+
+[options.wed]       # Config!B11:B12
+month = "12"
+code = "4"
+
+[options.fri]       # Config!B14:B15
+month = "12"
+code = "X"
+
+# 價平權重表（現貨:期貨），星期一到星期五；v6.1 Option_data!O3:S4（週三）、O7:S8（週五）
+[weights.wed]
+am = ["60:40", "80:20", "現貨", "20:80", "40:60"]
+pm = ["70:30", "90:10", "10:90", "30:70", "50:50"]
+
+[weights.fri]
+am = ["10:90", "20:80", "40:60", "70:30", "現貨"]
+pm = ["10:90", "30:70", "50:50", "90:10", "10:90"]
+
+[compare]
+# 階段 5 雙軌並行：Excel v6.1 匯出 CSV 的資料夾（活頁簿旁的 CSV\）。空字串 = 不比對。
+# 本機路徑請寫在 config.local.toml（不進 git），格式同本檔，例如：
+#   [compare]
+#   excel_csv_dir = 'D:/.../整合系統/CSV'
+excel_csv_dir = ''
+
+[paths]
+db = "data/collector.db"
+csv_dir = "data/csv"
+settings = "data/settings.json"   # 網頁上改的設定，覆蓋本檔

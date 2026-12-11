@@ -1,0 +1,187 @@
+/* 元件：Master UI（https://ui.master.co，預編譯接法，不需 Master CSS）。這支檔案只放 token 對應與本專案特有的版面。 */
+@import '@master/ui/base.css';
+@import '@master/ui/standalone.css';
+
+/* 設計方向（frontend-design）：盤中研究終端。主角只有一個：T 字蝴蝶圖（Call 往左、Put 往右、價平為中軸）。
+   其餘安靜：無陰影、無漸層、少圓角。紅漲綠跌（台股慣例），價平琥珀色承襲 Excel 的 RGB(255,192,0)。 */
+:root {
+  --ink: #1d2433;      /* 文字、中軸 */
+  --paper: #eef1f4;    /* 底色 */
+  --sheet: #ffffff;    /* 表格面 */
+  --rule: #c9d0d8;     /* 分隔線 */
+  --muted: #5b6474;    /* 次要文字（在 --paper 上對比 > 5:1） */
+  --call: #c8102e;     /* Call / 上漲 */
+  --put: #0e7c4a;      /* Put / 下跌 */
+  --atm: #e0a100;      /* 價平 */
+  --call-soft: #f6d9de;
+  --put-soft: #d5ece0;
+  --atm-soft: #fbefc8;
+  --balance: #2f5fb3;  /* 中位數平衡價 */
+  --closest: #7a4fa0;  /* C、P 差距最小一檔 */
+  --num: "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --text: "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+  /* 對應到 Master UI 的 token：品牌色用墨藍，字型用本機中文字型、數字用 Bahnschrift */
+  --color-brand: var(--ink);
+  --color-brand-ink: #fff;
+  --color-brand-text: var(--ink);
+  --color-surface-base: var(--paper);
+  --color-text-strong: var(--ink);
+  --color-text-muted: var(--muted);
+  --font-family-sans: var(--text);
+  --font-family-figures: var(--num);
+  font-family: var(--num), var(--text);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.5;
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 4rem; }  /* 頂列是 sticky：跳到錨點或 Tab 移焦點時不被蓋住 */
+body { margin: 0; }
+h1, h2 { font-family: var(--text); font-weight: 700; letter-spacing: .02em; }
+h1 { font-size: 1.05rem; margin: 0; }
+h2 { font-size: .95rem; margin: 1.6rem 0 .5rem; display: flex; align-items: baseline; gap: .6rem; }
+h2 small { font-weight: 400; color: var(--muted); font-size: .8rem; }
+:focus-visible { outline: 3px solid #2f6fdb; outline-offset: 2px; }
+
+/* ---- 頂列（Master UI navbar，保留深色與 sticky） ---- */
+header.navbar { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; background: var(--ink); color: #fff; padding-inline: 1.25rem; }
+header .navbar-brand { font-size: 1.05rem; margin: 0; color: #fff; }
+header .navbar-link { color: #c8cfdb; background: none; border: 0; cursor: pointer; }
+header .navbar-link:hover { color: #fff; }
+header .navbar-link[aria-current="page"] { color: var(--ink); background: #fff; font-weight: 700; }
+main { padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }
+
+/* ---- 報價列 ---- */
+.ticker {
+  display: flex; flex-wrap: wrap; margin: 0 -1.25rem; padding: .6rem 1.25rem;
+  background: var(--sheet); border-bottom: 1px solid var(--rule);
+}
+.ticker { gap: .4rem 0; }
+.ticker .stat { padding: 0 1.1rem; border-left: 1px solid var(--rule); }
+.ticker .stat:first-child { padding-left: 0; border-left: 0; }
+.ticker .stat-value { font-size: 1.3rem; font-weight: 600; margin: 0; }
+.ticker .stat-label { margin: 0; }
+.alert { margin-top: 1rem; }
+
+/* ---- 主舞台：左讀數、右蝴蝶圖 ---- */
+.readout { padding: .4rem 1rem 1rem; }
+.hero { padding: .5rem; }
+.stage { display: grid; grid-template-columns: minmax(250px, 300px) 1fr; gap: 1.5rem; margin-top: 1rem; align-items: start; }
+.readout h2:first-child { margin-top: .4rem; }
+.atm-strike { margin: 0 0 .4rem; }
+.atm-chip { display: inline-block; background: var(--atm); color: var(--ink); font-size: 2rem; font-weight: 700; padding: 0 .6rem; border-radius: 3px; line-height: 1.3; }
+.kv { margin: 0; }
+.kv div { display: flex; justify-content: space-between; gap: 1rem; padding: .22rem 0; border-bottom: 1px solid var(--rule); }
+.kv dt { font-family: var(--text); color: var(--muted); font-size: .85rem; }
+.kv dd { margin: 0; font-weight: 600; text-align: right; }
+.kv.big dd { font-size: 1.6rem; line-height: 1.2; }
+.kv.big div { align-items: baseline; }
+
+.custom-atm {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .35rem .6rem;
+  margin-top: .8rem; padding: .6rem; background: var(--sheet); border: 1px solid var(--rule);
+}
+.custom-atm label { font-family: var(--text); font-size: .85rem; color: var(--muted); }
+.custom-atm output { text-align: right; font-weight: 600; }
+.custom-atm input { grid-column: 1 / -1; width: 100%; }
+.custom-atm .actions { grid-column: 1 / -1; display: flex; gap: .4rem; }
+.custom-atm small { grid-column: 1 / -1; min-height: 1.2em; color: var(--put); font-family: var(--text); }
+.custom-atm small.err { color: var(--call); }
+
+/* ---- 蝴蝶圖（主角） ---- */
+.ladder { width: 100%; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--rule); }
+.ladder caption { text-align: left; font-family: var(--text); font-size: .8rem; color: var(--muted); padding: .35rem 0; caption-side: top; }
+.ladder thead th { font-family: var(--text); font-size: .78rem; font-weight: 400; color: var(--muted); background: none; border: 0; border-bottom: 1px solid var(--rule); padding: .35rem .5rem; }
+.ladder thead th.c { text-align: right; color: var(--call); font-weight: 700; }
+.ladder thead th.p { text-align: left; color: var(--put); font-weight: 700; }
+.ladder td, .ladder th { border: 0; padding: .28rem .5rem; }
+.ladder tbody tr + tr td, .ladder tbody tr + tr th { border-top: 1px solid #eef0f3; }
+.ladder .adv { width: 6.5rem; font-size: .9rem; }
+.ladder tr > .adv:last-child { text-align: left; }
+.ladder .bar { position: relative; width: 38%; }
+.ladder .fill { position: absolute; top: 3px; bottom: 3px; }
+.ladder .bar.c .fill { right: 0; background: var(--call-soft); border-right: 3px solid var(--call); }
+.ladder .bar.p .fill { left: 0; background: var(--put-soft); border-left: 3px solid var(--put); }
+.ladder .bar .val { position: relative; display: block; font-weight: 600; }
+.ladder .bar.c .val { text-align: right; padding-right: .5rem; }
+.ladder .bar.p .val { text-align: left; padding-left: .5rem; }
+.ladder .strike { width: 7.5rem; text-align: center; font-size: 1.05rem; font-weight: 700; background: var(--ink); color: #fff; }
+.ladder .strike small { display: block; font-size: .7rem; font-weight: 400; color: #aeb7c6; font-family: var(--text); }
+.ladder tr.atm .strike { background: var(--atm); color: var(--ink); }
+.ladder tr.atm .strike small { color: var(--ink); }
+.ladder tr.atm td { background: var(--atm-soft); }
+.ladder tfoot td, .ladder tfoot th { border-top: 2px solid var(--ink); font-weight: 700; }
+.ladder tfoot .sum.c { text-align: right; color: var(--call); }
+.ladder tfoot .sum.p { text-align: left; color: var(--put); }
+.ladder .gap { width: 5rem; color: var(--muted); font-size: .85rem; }
+.ladder tr.min .gap { color: var(--closest); font-weight: 700; }
+.ladder .tag { display: inline-block; margin: .1rem .1rem 0; padding: 0 .3rem; border-radius: 2px; font-size: .68rem; font-family: var(--text); font-weight: 700; line-height: 1.5; }
+.ladder .tag.mid { background: var(--balance); color: #fff; }
+.ladder .tag.min { background: var(--closest); color: #fff; }
+.ladder tr.balance-line td { padding: 0; height: 0; border: 0; position: relative; }
+.ladder tr.balance-line span { position: absolute; left: 0; right: 0; top: -1px; border-top: 2px solid var(--balance); text-align: left; padding-left: .4rem; z-index: 1; }
+.ladder tr.balance-line em {
+  position: relative; top: -.75rem; padding: 0 .45rem; font-style: normal; font-size: .72rem; font-weight: 700;
+  background: var(--balance); color: #fff; border-radius: 2px; font-family: var(--text);
+}
+.kv .bal-mid dd { color: var(--balance); }
+.kv .bal-min dd { color: var(--closest); }
+@media (prefers-reduced-motion: no-preference) { .ladder .fill { transition: width .35s ease-out; } }
+
+/* ---- 一般表格 ---- */
+.scroll { overflow-x: auto; }
+.table { background: var(--sheet); white-space: nowrap; }
+caption { text-align: left; font-family: var(--text); font-size: .8rem; color: var(--muted); padding: .3rem 0; }
+td.msg { white-space: normal; }
+.empty { color: var(--muted); font-family: var(--text); text-align: left; }
+p.empty { padding: 1.2rem; background: var(--sheet); border: 1px dashed var(--rule); }
+.lower { display: grid; grid-template-columns: 1fr minmax(240px, 320px); gap: 1.5rem; align-items: start; }
+
+.up { color: var(--call); }
+.down { color: var(--put); }
+tr.down td { color: var(--call); }
+
+/* T 字報價 */
+.atm, tr.atm th, tr.atm td { background: var(--atm-soft); }
+tr.atm th { background: var(--atm); }
+.tquote th.call { background: var(--call); color: #fff; border-bottom-color: var(--call); }
+.tquote th.put { background: var(--put); color: #fff; border-bottom-color: var(--put); }
+.tquote tbody th { text-align: center; font-family: var(--num); font-weight: 700; background: var(--ink); color: #fff; }
+.tquote tbody tr.atm th { background: var(--atm); color: var(--ink); }
+
+/* 圖表、設定 */
+.chart { width: 100%; height: 380px; background: var(--sheet); border: 1px solid var(--rule); }
+.settings fieldset { margin: .8rem 0; background: var(--sheet); border: 1px solid var(--rule); }
+.settings legend { font-family: var(--text); font-weight: 700; padding: 0 .3rem; }
+.settings label { display: inline-block; margin: .3rem 1rem .3rem 0; font-family: var(--text); }
+.settings input:invalid { border-color: var(--call); }
+.settings .input-sm { width: auto; display: inline-block; }
+.segmented { margin-bottom: .5rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.hero { min-width: 0; overflow-x: auto; }  /* 窄螢幕時蝴蝶圖自己橫捲，不撐寬整頁 */
+
+/* 觸控裝置：可點目標至少 44px 高 */
+@media (pointer: coarse) {
+  .navbar-link, .btn, .input, .segmented-item {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 900px) {
+  .stage, .lower { grid-template-columns: minmax(0, 1fr); }
+  /* 頂列不黏住、頁籤單列橫捲：手機上把畫面留給資料 */
+  header.navbar { position: static; padding: .5rem .75rem; }
+  html { scroll-padding-top: 0; }
+  header.navbar .navbar-nav { display: flex; flex-wrap: nowrap; overflow-x: auto; width: 100%; order: 3; }
+  .navbar-link { white-space: nowrap; }
+  main { padding: 0 .75rem 2rem; }
+  .ticker { margin: 0 -.75rem; padding: .5rem .75rem; row-gap: .4rem; }
+  .ticker .stat { padding: 0 .7rem; }
+  .ladder .adv { width: auto; font-size: .8rem; }
+  .ladder .strike { width: 5.5rem; }
+  .ticker .stat-value { font-size: 1.1rem; }
+}
+.settings .fieldset:not(:has(table)) { display: flex; flex-direction: row; flex-wrap: wrap; gap: .4rem 1.4rem; align-items: center; }
+.settings .fieldset label { margin: 0; }

@@ -1,0 +1,12 @@
+# 本機資料與設定
+data/
+config.local.toml
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# 前端
+web/node_modules/
+web/dist/

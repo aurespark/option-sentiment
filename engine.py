@@ -1,0 +1,202 @@
+"""每秒 tick 與每日排程（對應 modTimer / modSchedule / modMain）。
+
+Engine 不碰 DDE 與系統時間：quotes 由外部更新、時間由 tick(now) 傳入，測試與重播可用假時鐘。
+排程以「時間已過且今天還沒跑」觸發，所以中途啟動會補跑；任務都可重複執行（匯出會覆寫同名檔）。
+與 VBA 不同：不另外做 10 秒 / 1 分彙整，圖表需要時由 calc.aggregate 從 DB 即時算。
+"""
+from datetime import time, timedelta
+from pathlib import Path
+
+from calc.atm import is_friday_contract, option_symbol, strike_ladder, target_price
+from calc.common import parse_number, round_to_strike
+from calc.volatility import apply_opening, balance, calc_block
+from calc.weighted import totals
+from compare import compare_file, ok, summary
+
+SPOT = "TSE.TW-Price"
+FUT_ROOTS = ("FITX", "FIMTX", "FITM", "FITE", "FITF", "FICDF", "FIQFF")
+FUT_FIELDS = ("Name", "Price", "TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
+              "NWTotalAskContract", "NWTotalAskSize", "NWTotalEachBidSize", "NWTotalEachAskSize")
+STOCK_FIELDS = ("Bid", "Ask", "Price", "TotalVolume", "Volume")
+OPT_FIELDS = ("Bid", "Price", "Ask")
+BLOCKS = ("判斷價平", "自定價平")
+
+# (時間, 任務)；13:45 停止波動時記錄現貨收盤（VBA SaveDaySpotClose）
+# 05:35 / 14:20 比對 Excel 同時段匯出的 CSV（階段 5 雙軌並行；Excel 也在 05:30 / 14:15 匯出）
+TASKS = ((time(5, 30), "export_night"), (time(5, 35), "compare_night"), (time(8, 0), "premarket"),
+         (time(13, 45), "spot_close"), (time(14, 15), "export_day"), (time(14, 20), "compare_day"))
+
+
+def in_vol_window(t):
+    """波動記錄：日盤 08:45–13:45、夜盤 15:00–05:00。"""
+    return time(8, 45) <= t <= time(13, 45) or t >= time(15) or t <= time(5)
+
+
+def in_weighted_window(t):
+    return time(9) <= t <= time(13, 30)
+
+
+class Engine:
+    def __init__(self, cfg, store, quotes, subscribe, fetch_top=None):
+        """quotes：{item: XQ 原始值}，由 DDE callback 更新。subscribe(set)：要訂閱的完整 item 集合。
+        fetch_top()：回傳權值股 [(代號, 名稱, 占比)]；None 表示不上網（重播用），只用 DB 裡最近一份清單。"""
+        self.store, self.q, self.subscribe, self.fetch_top = store, quotes, subscribe, fetch_top
+        self.done = set()
+        self.errors = {}
+        self.baseline = None
+        self.seq_date, self.seq = None, 0
+        self.stocks = [tuple(s) for s in store.latest_list()]
+        self.latest = {}  # 給 API：最近一次計算結果
+        self.pending_cfg = None  # API 執行緒放新設定，下一個 tick 由本執行緒套用
+        self.reconfigure(cfg)
+
+    def reconfigure(self, cfg):
+        self.cfg = cfg
+        self.contract = cfg["options"]["contract"]
+        self.leg = cfg["options"]["fri" if is_friday_contract(self.contract) else "wed"]
+        self.fut_item = f"FITXN{cfg['futures']['near']}.TF-Price"
+        self.csv_dir = Path(cfg["paths"]["csv_dir"])
+        self.opt_key, self.blocks, self.snaps, self.opt_items = None, {}, {}, set()  # 下一秒重掛選擇權
+        self._resubscribe()
+
+    # ---- 訂閱 ----
+    def base_items(self):
+        f = self.cfg["futures"]
+        items = {SPOT, self.fut_item, "TPFI.TW-Price"}
+        for root in FUT_ROOTS:
+            for n in ("", "N"):
+                for m in (f["near"], f["far"]):
+                    items |= {f"{root}{n}{m}.TF-{fld}" for fld in FUT_FIELDS}
+        items |= {f"{code}.TW-{fld}" for code, _, _ in self.stocks for fld in STOCK_FIELDS}
+        return items
+
+    def _resubscribe(self):
+        self.subscribe(self.base_items() | self.opt_items)
+
+    # ---- 每秒 ----
+    def tick(self, now):
+        if self.pending_cfg is not None:
+            cfg, self.pending_cfg = self.pending_cfg, None
+            self.reconfigure(cfg)
+            self.store.log("config", "INFO", "已套用新設定", now)
+        for at, name in TASKS:
+            if now.time() >= at and (now.date(), name) not in self.done:
+                self.done.add((now.date(), name))
+                self._guard(name, getattr(self, f"task_{name}"), now)
+        if in_vol_window(now.time()):
+            self._guard("volatility", self._volatility, now)
+        if in_weighted_window(now.time()):
+            self._guard("weighted", self._weighted, now)
+        self.store.commit()
+
+    def _guard(self, module, fn, now):
+        """錯誤寫 log 但不中斷 tick；同一個錯誤連續發生只記一次。"""
+        try:
+            fn(now)
+            self.errors.pop(module, None)
+        except Exception as e:  # 一個模組失敗不能拖垮整個收集程序
+            msg = f"{type(e).__name__}: {e}"
+            if self.errors.get(module) != msg:
+                self.errors[module] = msg
+                self.store.log(module, "ERROR", msg, now)
+
+    def sym(self, cp, k, field):
+        return f"{option_symbol(self.leg['code'], self.leg['month'], cp, k)}-{field}"
+
+    def _volatility(self, now):
+        o = self.cfg["options"]
+        price, mode, wtext = target_price(self.contract, self.q.get(SPOT), self.q.get(self.fut_item), self.cfg["weights"], now)
+        judge = round_to_strike(price, o["step"])
+        custom = int(o.get("custom_atm") or 0) or judge
+        key = (judge, custom)
+        if key != self.opt_key:  # 價平改變：重掛選擇權報價並清掉上一秒快照（VBA UpdateOptionQuotes + ResetVolatilitySnapshots）
+            self.opt_key, self.snaps = key, {}
+            self.blocks = {BLOCKS[0]: strike_ladder(judge, o["step"], o["levels"]),
+                           BLOCKS[1]: strike_ladder(custom, o["step"], o["levels"])}
+            self.opt_items = {self.sym(cp, k, f) for ks in self.blocks.values() for k in ks for cp in "CP" for f in OPT_FIELDS}
+            self._resubscribe()
+            self.store.log("options", "INFO", f"掛載選擇權：{mode} {wtext} 目標價 {price:.2f}，判斷價平 {judge}，自定價平 {custom}", now)
+
+        res = {}
+        for name, ks in self.blocks.items():
+            rows = [(k, self.q.get(self.sym("C", k, "Bid")), self.q.get(self.sym("C", k, "Ask")),
+                     self.q.get(self.sym("P", k, "Bid")), self.q.get(self.sym("P", k, "Ask"))) for k in ks]
+            res[name], self.snaps[name] = calc_block(name, rows, self.snaps.get(name))
+        judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
+        judge_r.balance = balance(judge_r, o["step"])
+
+        if not (self.baseline and self.baseline[0] == now.date()):  # 重啟時沿用 DB 裡今天的開盤基準
+            self.baseline = self.store.get_opening(now.date()) or self.baseline
+        new = apply_opening(self.baseline, now, judge_r, custom_r)
+        if new != self.baseline:
+            self.store.save_opening(new)
+            self.baseline = new
+
+        for r in (judge_r, custom_r):
+            self.store.add_vol(now, self.contract, r)
+        self.store.add_strikes(now, judge_r)
+        self.store.add_market(now, parse_number(self.q.get(SPOT)), parse_number(self.q.get(self.fut_item)), price)
+        self.latest.update(time=now, atm=dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
+                           volatility=(judge_r, custom_r))
+
+    def _weighted(self, now):
+        if not self.stocks:
+            raise RuntimeError("沒有權值股清單（期交所抓取失敗且 DB 沒有舊清單）")
+        if self.seq_date != now.date():
+            self.seq_date, self.seq = now.date(), self.store.max_seq(now.date())
+        stocks = [(*(self.q.get(f"{code}.TW-{f}") for f in STOCK_FIELDS), share) for code, _, share in self.stocks]
+        t = totals(stocks, now)
+        self.seq += 1
+        self.store.add_weighted(now, self.seq, t)
+        self.latest["weighted"] = t
+
+    # ---- 每日任務 ----
+    def task_premarket(self, now):
+        if self.fetch_top is None:
+            return
+        top = self.fetch_top()
+        if len(top) < 10:
+            raise ValueError(f"期交所權值股只解析到 {len(top)} 檔，沿用舊清單")
+        self.store.set_list(now.date(), top)
+        self.stocks = top
+        self._resubscribe()
+        self.store.log("premarket", "INFO", "權值股：" + "、".join(f"{c}{n}" for c, n, _ in top), now)
+
+    def task_spot_close(self, now):
+        v = parse_number(self.q.get(SPOT))
+        if v is None or v <= 0:
+            raise ValueError(f"現貨價格無效：{self.q.get(SPOT)!r}")
+        self.store.set_daily(now.date(), "spot_close", v)
+
+    def task_export_day(self, now):
+        d = now.date()
+        start, end = now.replace(hour=8, minute=0, second=0), now.replace(hour=14, minute=15, second=0)
+        n1 = self.store.export_csv("volatility", start, end, self.csv_dir / f"Volatility_{d:%Y%m%d}_Day.csv")
+        n2 = self.store.export_csv("weighted", start, end, self.csv_dir / f"Weighted_stock_{d:%Y%m%d}_Day.csv")
+        self.store.log("export", "INFO", f"日盤匯出：波動 {n1} 筆、權值股 {n2} 筆", now)
+
+    def task_export_night(self, now):
+        start = (now - timedelta(days=1)).replace(hour=14, minute=30, second=0)
+        end = now.replace(hour=5, minute=30, second=0)
+        n = self.store.export_csv("volatility", start, end, self.csv_dir / f"Volatility_{start:%Y%m%d}_Night.csv")
+        self.store.log("export", "INFO", f"夜盤匯出：波動 {n} 筆", now)
+
+    def task_compare_day(self, now):
+        self._compare(f"{now:%Y%m%d}_Day", now)
+
+    def task_compare_night(self, now):
+        self._compare(f"{now - timedelta(days=1):%Y%m%d}_Night", now)
+
+    def _compare(self, stamp, now):
+        excel_dir = self.cfg.get("compare", {}).get("excel_csv_dir")
+        if not excel_dir:
+            return
+        for name in (f"Volatility_{stamp}.csv", f"Weighted_stock_{stamp}.csv"):
+            mine, theirs = self.csv_dir / name, Path(excel_dir) / name
+            if not mine.exists():  # 這個時段沒有資料就不會匯出
+                continue
+            if not theirs.exists():
+                self.store.log("compare", "WARNING", f"Excel 沒有 {theirs}", now)
+                continue
+            s = compare_file(theirs, mine, self.csv_dir.parent / "compare" / name.replace(".csv", "_diff.csv"))
+            self.store.log("compare", "INFO" if ok(s) else "WARNING", summary(s), now)

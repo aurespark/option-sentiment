@@ -1,0 +1,315 @@
+"""階段 3：API。同一個程序內在背景執行緒跑 collector，前台跑 FastAPI。
+
+啟動（XQ 須已開啟）：.venv\\Scripts\\python api.py   → 畫面 http://127.0.0.1:8000/，API 文件 /docs
+前端要先建置一次：cd web; npm install; npm run build
+只綁 127.0.0.1，沒有登入機制；不要改成對外開放。
+"""
+import argparse
+import asyncio
+import copy
+import json
+import os
+import sqlite3
+import threading
+import time
+from dataclasses import asdict
+from itertools import groupby
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+from calc.aggregate import agg_10s, macd_1m
+from calc.atm import parse_weight
+from calc.common import parse_number
+from calc.volatility import VolResult, balance
+from collector import merge
+from engine import FUT_ROOTS, SPOT
+from store import TS
+
+MAX_RANGE = timedelta(days=3)  # 一次查詢的時間上限，避免整個 DB 撈出來
+
+# ---- 可從網頁修改的設定（信任邊界：全部驗證） ----
+Month = Annotated[str, StringConstraints(pattern=r"^(0[1-9]|1[0-2])$")]
+
+
+class Leg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    month: Month
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9A-Z]$")]
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    contract: Literal["週三", "週五"]
+    levels: int = Field(ge=3, le=41)
+    step: int = Field(gt=0, le=1000)
+    custom_atm: int = Field(ge=0, le=200000)
+    wed: Leg
+    fri: Leg
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.levels % 2 == 0:
+            raise ValueError("levels 要是奇數，價平才會在正中間")
+        if self.custom_atm % self.step:
+            raise ValueError(f"custom_atm 要是履約價間距 {self.step} 的倍數（0 = 跟判斷價平相同）")
+        return self
+
+
+class WeightTable(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    am: list[str] = Field(min_length=5, max_length=5)
+    pm: list[str] = Field(min_length=5, max_length=5)
+
+    @field_validator("am", "pm")
+    @classmethod
+    def _parse(cls, v):
+        bad = [x for x in v if parse_weight(x) == (0, 0)]
+        if bad:
+            raise ValueError(f"權重格式錯誤：{bad}（例：60:40、現貨、期貨）")
+        return v
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    futures: dict[Literal["near", "far"], Month]
+    options: Options
+    weights: dict[Literal["wed", "fri"], WeightTable]
+
+    @model_validator(mode="after")
+    def _complete(self):
+        if set(self.futures) != {"near", "far"} or set(self.weights) != {"wed", "fri"}:
+            raise ValueError("futures 需要 near/far，weights 需要 wed/fri")
+        return self
+
+
+def editable(cfg):
+    return {k: cfg[k] for k in ("futures", "options", "weights")}
+
+
+# ---- 即時快照 ----
+FUT_FIELDS = {"name": "Name", "price": "Price", "volume": "TotalVolume", "bid_contract": "NWTotalBidContract",
+              "bid_size": "NWTotalBidSize", "ask_contract": "NWTotalAskContract", "ask_size": "NWTotalAskSize",
+              "avg_bid": "NWTotalEachBidSize", "avg_ask": "NWTotalEachAskSize"}
+
+
+def snapshot(cfg, src):
+    """src：有 quotes、engine、status 的物件（LiveCollector）。"""
+    q, e = dict(src.quotes), src.engine
+    latest = dict(e.latest) if e else {}
+    near, far = cfg["futures"]["near"], cfg["futures"]["far"]
+    last = src.status.get("last_data")
+
+    buysell = []
+    for n in ("", "N"):  # 日盤（不含 N）、夜盤（含 N）；對應 Buy_Sell 工作表
+        for m in (near, far):
+            for root in FUT_ROOTS:
+                sym = f"{root}{n}{m}.TF"
+                r = {"symbol": sym, "session": "night" if n else "day"}
+                r.update({k: q.get(f"{sym}-{f}") if k == "name" else parse_number(q.get(f"{sym}-{f}")) for k, f in FUT_FIELDS.items()})
+                d = lambda a, b: None if r[a] is None or r[b] is None else r[a] - r[b]
+                r["diff_contract"], r["diff_size"] = d("bid_contract", "ask_contract"), d("bid_size", "ask_size")
+                buysell.append(r)
+
+    options = {}
+    for block, strikes in (e.blocks.items() if e else []):
+        options[block] = [{"strike": k, **{f"{cp.lower()}_{f.lower()}": parse_number(q.get(e.sym(cp, k, f)))
+                                           for cp in "CP" for f in ("Bid", "Price", "Ask")}} for k in strikes]
+
+    vol = latest.get("volatility")
+    w = latest.get("weighted")
+    return jsonable_encoder({
+        "time": latest.get("time"),
+        "connected": src.status.get("connected"),
+        "data_age": round(time.time() - last, 1) if last else None,  # 距離上一筆 DDE 更新的秒數
+        "quotes": {"spot": parse_number(q.get(SPOT)), "futures": parse_number(q.get(f"FITXN{near}.TF-Price")),
+                   "tsmc": parse_number(q.get("2330.TW-Price")), "tsmc_futures": parse_number(q.get(f"FICDFN{near}.TF-Price")),
+                   "otc": parse_number(q.get("TPFI.TW-Price"))},
+        "atm": latest.get("atm"),
+        "volatility": [asdict(r) for r in vol] if vol else None,
+        "weighted": dict(zip(("total_vol", "instant_vol", "amount", "buy", "sell", "diff"), w)) if w else None,
+        "options": options,
+        "buysell": buysell,
+        "errors": dict(e.errors) if e else {},
+    })
+
+
+# ---- App ----
+def create_app(cfg, src):
+    app = FastAPI(title="選擇權市場情緒系統")
+    db_path = cfg["paths"]["db"]
+
+    def query(sql, args=()):
+        # 每個請求自己開唯讀連線：collector 執行緒在寫，WAL 模式下讀寫互不阻擋
+        con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+        try:
+            return con.execute(sql, args).fetchall()
+        finally:
+            con.close()
+
+    def time_range(start, end, default_start):
+        end = end or datetime.now()
+        start = start or default_start(end)
+        if start >= end:
+            raise HTTPException(400, "start 要早於 end")
+        if end - start > MAX_RANGE:
+            raise HTTPException(400, f"查詢區間最長 {MAX_RANGE.days} 天")
+        return start.strftime(TS), end.strftime(TS)
+
+    two_hours = lambda end: end - timedelta(hours=2)
+
+    def from_0800(end):  # 同 VBA：每天 08:00 清空後重新累積，EMA 從當天第一筆開始算
+        d = end if end.hour >= 8 else end - timedelta(days=1)
+        return d.replace(hour=8, minute=0, second=0, microsecond=0)
+
+    Start = Annotated[datetime | None, Query(description="預設依端點而定")]
+    End = Annotated[datetime | None, Query(description="預設現在")]
+
+    @app.get("/api/snapshot")
+    def get_snapshot():
+        return snapshot(cfg, src)
+
+    @app.get("/api/volatility")
+    def get_volatility(start: Start = None, end: End = None, block: Literal["判斷價平", "自定價平"] | None = None):
+        s, e = time_range(start, end, two_hours)
+        sql = "SELECT * FROM volatility WHERE ts >= ? AND ts < ?" + (" AND block = ?" if block else "") + " ORDER BY rowid"
+        rows = query(sql, (s, e, block) if block else (s, e))
+        cols = ["ts", "contract", "block", "atm", "call_vol", "put_vol", "cp_vol", "atm_call", "atm_put", "open_call",
+                "open_put", "call_adv", "put_adv", "adv_diff", "valid_call", "valid_put"]
+        return {"columns": cols, "rows": rows}
+
+    @app.get("/api/volatility/10s")
+    def get_volatility_10s(start: Start = None, end: End = None):
+        s, e = time_range(start, end, two_hours)
+        rows = query("SELECT ts, call_vol, put_vol, cp_vol FROM volatility WHERE block='判斷價平' AND ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        out = agg_10s([(datetime.strptime(r[0], TS), *r[1:]) for r in rows])
+        return {"columns": ["time", "call", "put", "cp"], "rows": jsonable_encoder(out)}
+
+    @app.get("/api/volatility/strikes")
+    def get_volatility_strikes(start: Start = None, end: End = None):
+        """判斷價平上下各檔：每 10 秒、每檔（offset，價平 = 0）的波動平均與進退加總。"""
+        s, e = time_range(start, end, two_hours)
+        # shortcut: strike 取 10 秒內最大值，價平在這 10 秒內換檔時會顯示新的履約價；只當標示用，不影響波動值
+        rows = query("SELECT substr(ts, 1, 18) || '0', offset, MAX(strike), AVG(call_vol), AVG(put_vol), SUM(call_adv), SUM(put_adv) "
+                     "FROM vol_strike WHERE ts >= ? AND ts < ? GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+        return {"columns": ["time", "offset", "strike", "call_vol", "put_vol", "call_adv", "put_adv"], "rows": rows}
+
+    @app.get("/api/volatility/balance")
+    def get_balance(start: Start = None, end: End = None):
+        """平衡價走勢：每 10 秒用各檔平均波動重算兩種平衡（同 calc.volatility.balance），並附期貨均價驗證是否到達。"""
+        s, e = time_range(start, end, two_hours)
+        rows = query("SELECT substr(ts, 1, 18) || '0', offset, MAX(strike), AVG(call_vol), AVG(put_vol) "
+                     "FROM vol_strike WHERE ts >= ? AND ts < ? GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+        fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
+        out = []
+        for t, grp in groupby(rows, key=lambda r: r[0]):
+            grp = list(grp)
+            center = next((r[2] for r in grp if r[1] == 0), None)
+            if center is None:
+                continue
+            b = balance(VolResult("", atm_strike=center, strikes=[
+                {"offset": o, "strike": k, "call_vol": c, "put_vol": p} for _, o, k, c, p in grp]), cfg["options"]["step"])
+            out.append([t, center, *((b["price"], b["strike"], b["closest_strike"]) if b else (None,) * 3), fut.get(t)])
+        return {"columns": ["time", "atm", "balance_price", "balance_strike", "closest_strike", "futures"], "rows": out}
+
+    @app.get("/api/weighted")
+    def get_weighted(start: Start = None, end: End = None):
+        s, e = time_range(start, end, two_hours)
+        rows = query("SELECT ts, seq, total_vol, instant_vol, amount, buy, sell, diff FROM weighted WHERE ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        return {"columns": ["ts", "seq", "total_vol", "instant_vol", "amount", "buy", "sell", "diff"], "rows": rows}
+
+    @app.get("/api/weighted/macd")
+    def get_weighted_macd(start: Start = None, end: End = None):
+        s, e = time_range(start, end, from_0800)
+        rows = query("SELECT ts, total_vol, instant_vol, amount, buy, sell, diff FROM weighted WHERE ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        out = macd_1m([(datetime.strptime(r[0], TS), *r[1:]) for r in rows])
+        cols = ["minute", "total_vol", "instant_vol", "amount", "buy", "sell", "diff", "buy_ratio", "sell_ratio",
+                "net", "ema_fast", "ema_slow", "dif", "macd", "osc", "signal"]
+        return {"columns": cols, "rows": jsonable_encoder(out)}
+
+    @app.get("/api/log")
+    def get_log(limit: int = Query(200, ge=1, le=5000)):
+        return query("SELECT ts, module, level, message FROM log ORDER BY rowid DESC LIMIT ?", (limit,))
+
+    @app.get("/api/config")
+    def get_config():
+        return editable(cfg)
+
+    app.state.shutdown = None  # main() 填入；測試或未掛 uvicorn 時為 None
+
+    # 用 PUT 而非 POST：跨站網頁無法不經 CORS 預檢就送 PUT，而本服務不開 CORS，所以只有本機頁面/指令能關掉它
+    @app.put("/api/shutdown", status_code=202)
+    def shutdown():
+        if app.state.shutdown is None:
+            raise HTTPException(503, "這個執行方式不支援從網頁停止")
+        app.state.shutdown()
+        return {"message": "正在停止：關閉網頁服務並斷開 DDE"}
+
+    @app.put("/api/config")
+    def put_config(s: Settings):
+        data = s.model_dump()
+        p = Path(cfg["paths"]["settings"])
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)  # 先寫暫存檔再改名，寫到一半當機也不會壞掉
+        new = merge(copy.deepcopy(cfg), data)
+        cfg.update(new)
+        if src.engine:
+            src.engine.pending_cfg = copy.deepcopy(new)
+        return editable(cfg)
+
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket):
+        await sock.accept()
+        try:
+            while True:
+                await sock.send_json(snapshot(cfg, src))
+                await asyncio.sleep(1)
+        except WebSocketDisconnect:
+            pass
+
+    dist = Path(__file__).parent / "web" / "dist"
+    if dist.exists():  # cd web && npm run build 之後才有；要放在所有 API 路由之後
+        app.mount("/", StaticFiles(directory=dist, html=True), name="web")
+    return app
+
+
+def main():
+    import uvicorn
+
+    from collector import LiveCollector, load_config
+    from store import Store
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default="config.toml")
+    ap.add_argument("--db", help="覆寫 config 的 DB 路徑")
+    ap.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args()
+    cfg = load_config(a.config)
+    if a.db:
+        cfg["paths"]["db"] = a.db
+    col = LiveCollector(copy.deepcopy(cfg), Store(cfg["paths"]["db"]))
+    col.stop_on_console_close()
+    th = threading.Thread(target=col.run, name="collector", daemon=True)
+    th.start()
+    if not col.ready.wait(30):
+        raise SystemExit("collector 30 秒內沒有啟動完成")
+    app = create_app(cfg, col)
+    # 網頁開著的 WebSocket 不擋停止；Claude 終端機分頁送不到 Ctrl+C，所以另開 PUT /api/shutdown
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, timeout_graceful_shutdown=3))
+    app.state.shutdown = lambda: setattr(server, "should_exit", True)
+    try:
+        server.run()
+    finally:
+        col.stop.set()
+        th.join(5)
+
+
+if __name__ == "__main__":
+    main()

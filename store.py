@@ -1,0 +1,113 @@
+"""SQLite 儲存與 CSV 匯出（取代 v6.1 的 Volatility / Weighted_stock / Log 工作表與 modCsvExport）。
+與 VBA 不同：匯出後不清除資料，全部保留在 DB。"""
+import csv
+import os
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+TS = "%Y-%m-%d %H:%M:%S"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS volatility(
+    ts TEXT, contract TEXT, block TEXT, atm REAL, call_vol REAL, put_vol REAL, cp_vol REAL,
+    atm_call REAL, atm_put REAL, open_call REAL, open_put REAL,
+    call_adv REAL, put_adv REAL, adv_diff REAL, valid_call INT, valid_put INT);
+CREATE INDEX IF NOT EXISTS ix_volatility_ts ON volatility(ts);
+CREATE TABLE IF NOT EXISTS vol_strike(
+    ts TEXT, offset INT, strike REAL, call_vol REAL, put_vol REAL, call_adv REAL, put_adv REAL);
+CREATE INDEX IF NOT EXISTS ix_vol_strike_ts ON vol_strike(ts);
+CREATE TABLE IF NOT EXISTS market(ts TEXT, spot REAL, futures REAL, target REAL);  -- 波動記錄時段每秒一列，驗證平衡價用
+CREATE INDEX IF NOT EXISTS ix_market_ts ON market(ts);
+CREATE TABLE IF NOT EXISTS weighted(
+    ts TEXT, seq INT, total_vol REAL, instant_vol REAL, amount REAL, buy REAL, sell REAL, diff REAL);
+CREATE INDEX IF NOT EXISTS ix_weighted_ts ON weighted(ts);
+CREATE TABLE IF NOT EXISTS weighted_list(date TEXT, rank INT, code TEXT, name TEXT, share REAL, PRIMARY KEY(date, rank));
+CREATE TABLE IF NOT EXISTS opening(date TEXT PRIMARY KEY, judge_call REAL, judge_put REAL, custom_call REAL, custom_put REAL);
+CREATE TABLE IF NOT EXISTS daily(date TEXT, key TEXT, value REAL, PRIMARY KEY(date, key));
+CREATE TABLE IF NOT EXISTS log(ts TEXT, module TEXT, level TEXT, message TEXT);
+"""
+# 欄位標題與 v6.1 匯出的 CSV 相同
+VOL_HEADER = ["時間", "契約", "區塊", "價平", "Call波動", "Put波動", "C-P波動", "價平Call波動", "價平Put波動",
+              "開盤Call波動", "開盤Put波動", "Call進退強弱", "Put進退強弱", "進退差", "Call有效檔數", "Put有效檔數"]
+WEIGHTED_HEADER = ["時間", "序號", "總量", "瞬間量", "金額", "買進", "賣出", "買賣差", "秒Key"]
+
+
+class Store:
+    def __init__(self, path):
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")  # 之後 API 讀取時不擋寫入
+        self.db.executescript(SCHEMA)
+
+    def commit(self):
+        self.db.commit()
+
+    def log(self, module, level, message, now=None):
+        ts = (now or datetime.now()).strftime(TS)
+        self.db.execute("INSERT INTO log VALUES(?,?,?,?)", (ts, module, level, message))
+        try:
+            print(f"{ts} [{level}] {module}: {message}", flush=True)
+        except OSError:  # 終端機關掉或管道斷了：畫面印不出來不能影響收資料，log 已在 DB
+            pass
+
+    def add_vol(self, now, contract, r):
+        self.db.execute("INSERT INTO volatility VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            now.strftime(TS), contract, r.block, r.atm_strike, r.call_vol, r.put_vol, r.cp_vol,
+            r.atm_call_vol, r.atm_put_vol, r.open_call_vol, r.open_put_vol,
+            r.call_adv, r.put_adv, r.adv_diff, r.valid_call, r.valid_put))
+
+    def add_strikes(self, now, r):
+        """判斷價平區塊的每一檔（上下 N 檔）每秒一列。"""
+        self.db.executemany("INSERT INTO vol_strike VALUES(?,?,?,?,?,?,?)", [
+            (now.strftime(TS), d["offset"], d["strike"], d["call_vol"], d["put_vol"], d["call_adv"], d["put_adv"]) for d in r.strikes])
+
+    def add_market(self, now, spot, futures, target):
+        self.db.execute("INSERT INTO market VALUES(?,?,?,?)", (now.strftime(TS), spot, futures, target))
+
+    def add_weighted(self, now, seq, totals):
+        self.db.execute("INSERT INTO weighted VALUES(?,?,?,?,?,?,?,?)", (now.strftime(TS), seq, *totals))
+
+    def max_seq(self, date):
+        row = self.db.execute("SELECT MAX(seq) FROM weighted WHERE ts LIKE ?", (f"{date:%Y-%m-%d}%",)).fetchone()
+        return row[0] or 0
+
+    def set_list(self, date, stocks):
+        self.db.execute("DELETE FROM weighted_list WHERE date=?", (date.isoformat(),))
+        self.db.executemany("INSERT INTO weighted_list VALUES(?,?,?,?,?)",
+                            [(date.isoformat(), i + 1, *s) for i, s in enumerate(stocks)])
+
+    def latest_list(self):
+        return self.db.execute(
+            "SELECT code, name, share FROM weighted_list WHERE date=(SELECT MAX(date) FROM weighted_list) ORDER BY rank").fetchall()
+
+    def get_opening(self, date):
+        row = self.db.execute("SELECT * FROM opening WHERE date=?", (date.isoformat(),)).fetchone()
+        return (date, *row[1:]) if row else None
+
+    def save_opening(self, b):
+        self.db.execute("INSERT OR REPLACE INTO opening VALUES(?,?,?,?,?)", (b[0].isoformat(), *b[1:]))
+
+    def set_daily(self, date, key, value):
+        self.db.execute("INSERT OR REPLACE INTO daily VALUES(?,?,?)", (date.isoformat(), key, value))
+
+    def export_csv(self, table, start, end, path):
+        """匯出 [start, end) 的紀錄；沒有資料就不產生檔案（同 VBA）。先寫暫存檔再改名，避免留下半個檔案。回傳筆數。"""
+        cols = "ts, contract, block, atm, call_vol, put_vol, cp_vol, atm_call, atm_put, open_call, open_put, " \
+               "call_adv, put_adv, adv_diff, valid_call, valid_put" if table == "volatility" else \
+               "ts, seq, total_vol, instant_vol, amount, buy, sell, diff"
+        rows = self.db.execute(f"SELECT {cols} FROM {table} WHERE ts >= ? AND ts < ? ORDER BY rowid",
+                               (start.strftime(TS), end.strftime(TS))).fetchall()
+        if not rows:
+            return 0
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:  # Excel「CSV UTF-8」也帶 BOM
+            w = csv.writer(f)
+            w.writerow(VOL_HEADER if table == "volatility" else WEIGHTED_HEADER)
+            for r in rows:
+                t = datetime.strptime(r[0], TS)
+                extra = [t.strftime("%Y%m%d%H%M%S")] if table == "weighted" else []
+                w.writerow([t.strftime("%Y/%m/%d %H:%M:%S"), *r[1:], *extra])
+        os.replace(tmp, path)
+        return len(rows)

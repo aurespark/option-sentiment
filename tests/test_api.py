@@ -1,0 +1,105 @@
+""".venv\\Scripts\\python -m tests.test_api（在專案根目錄執行，不需要 XQ）。編號對應 PLAN.md 階段 3。"""
+import copy
+import json
+import tempfile
+import threading
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from api import create_app
+from engine import Engine
+from store import Store
+from tests.test_engine import CFG, MON, TOP, at, fake_quotes, run
+
+with tempfile.TemporaryDirectory() as tmp:
+    cfg = copy.deepcopy(CFG)
+    cfg["paths"] = {"db": f"{tmp}/c.db", "csv_dir": f"{tmp}/csv", "settings": f"{tmp}/settings.json"}
+    store = Store(cfg["paths"]["db"])
+    quotes = fake_quotes(38880)
+    engine = Engine(copy.deepcopy(cfg), store, quotes, lambda s: None, fetch_top=lambda: TOP)
+    run(engine, at(MON, 10), 30)
+    src = SimpleNamespace(quotes=quotes, engine=engine, status={"connected": True, "last_data": None})
+    app = create_app(cfg, src)
+    c = TestClient(app)
+    # 停止程式：未掛 uvicorn 時 503；只接受 PUT（跨站 POST 不能關掉它）
+    assert c.put("/api/shutdown").status_code == 503
+    stopped = []
+    app.state.shutdown = lambda: stopped.append(1)
+    assert c.post("/api/shutdown").status_code == 405 and c.get("/api/shutdown").status_code in (404, 405) and not stopped
+    assert c.put("/api/shutdown").status_code == 202 and stopped == [1]
+    day = dict(start="2026-12-07T09:00:00", end="2026-12-07T11:00:00")
+
+    # 3-1 REST：格式固定、不合法參數回 4xx
+    s = c.get("/api/snapshot").json()
+    assert s["time"] == "2026-12-07T10:00:29" and s["atm"]["judge"] == 38900 and s["connected"] is True
+    assert [v["block"] for v in s["volatility"]] == ["判斷價平", "自定價平"] and s["weighted"]["buy"] > 0
+    assert len(s["options"]["判斷價平"]) == 11 and s["options"]["判斷價平"][5]["strike"] == 38900
+    assert len(s["buysell"]) == 28 and s["quotes"]["spot"] == 38880
+    v = c.get("/api/volatility", params={**day, "block": "判斷價平"}).json()
+    assert len(v["rows"]) == 30 and len(v["columns"]) == len(v["rows"][0]) == 16
+    assert len(c.get("/api/volatility/10s", params=day).json()["rows"]) == 3
+    assert len(c.get("/api/weighted", params=day).json()["rows"]) == 30
+    st = c.get("/api/volatility/strikes", params=day).json()
+    assert len(st["rows"]) == 3 * 11 and st["rows"][5][:3] == ["2026-12-07 10:00:00", 0, 38900.0], st["rows"][5]
+    assert len(s["volatility"][0]["strikes"]) == 11 and s["volatility"][0]["strikes"][5]["offset"] == 0
+    assert s["volatility"][0]["balance"]["n"] == 11 and s["volatility"][1]["balance"] is None  # 只算判斷價平
+    bal = c.get("/api/volatility/balance", params=day).json()
+    assert bal["columns"][-1] == "futures" and len(bal["rows"]) == 3, bal
+    t, atm, price, strike, closest, fut = bal["rows"][0]
+    assert (t, atm, strike, fut) == ("2026-12-07 10:00:00", 38900.0, round(price / 50) * 50, 38930.0), bal["rows"][0]
+    m = c.get("/api/weighted/macd", params=day).json()
+    assert len(m["rows"]) == 1 and m["columns"][-1] == "signal"
+    assert c.get("/api/log", params={"limit": 5}).status_code == 200
+    for params in ({"start": "2026-12-07T11:00:00", "end": "2026-12-07T10:00:00"},  # 顛倒
+                   {"start": "2026-12-01T00:00:00", "end": "2026-12-07T10:00:00"},  # 超過 3 天
+                   {"start": "not-a-date"}, {**day, "block": "x"}):
+        assert c.get("/api/volatility", params=params).status_code in (400, 422), params
+    assert c.get("/api/log", params={"limit": 0}).status_code == 422
+
+    # 3-2 設定寫入驗證：不合法一律拒絕，合法的存檔並在下一秒套用
+    good = c.get("/api/config").json()
+    bad_cases = [
+        lambda x: x["weights"]["wed"]["am"].__setitem__(0, "60:"),
+        lambda x: x["weights"]["fri"]["pm"].pop(),
+        lambda x: x["options"].__setitem__("custom_atm", 38925),
+        lambda x: x["options"].__setitem__("levels", 10),
+        lambda x: x["options"]["wed"].__setitem__("month", "13"),
+        lambda x: x["futures"].__setitem__("near", "1"),
+        lambda x: x["options"].__setitem__("contract", "週四"),
+        lambda x: x.__setitem__("paths", {"db": "C:/x.db"}),  # 不可從網頁改路徑
+        lambda x: x["futures"].pop("far"),
+    ]
+    for i, mutate in enumerate(bad_cases):
+        x = copy.deepcopy(good)
+        mutate(x)
+        assert c.put("/api/config", json=x).status_code == 422, i
+    assert not Path(cfg["paths"]["settings"]).exists()
+    new = copy.deepcopy(good)
+    new["options"]["custom_atm"] = 39500
+    assert c.put("/api/config", json=new).json()["options"]["custom_atm"] == 39500
+    assert json.loads(Path(cfg["paths"]["settings"]).read_text(encoding="utf-8"))["options"]["custom_atm"] == 39500
+    run(engine, at(MON, 10, 0, 30), 1)
+    assert engine.opt_key == (38900, 39500) and cfg["paths"]["db"].endswith("c.db")
+
+    # 3-3 WebSocket：3 個客戶端同時連，各收 2 次；斷線後重連（1 小時穩定度要實跑）
+    got = []
+
+    def client():
+        with c.websocket_connect("/ws") as ws:
+            got.append([ws.receive_json()["time"] for _ in range(2)])
+
+    ths = [threading.Thread(target=client) for _ in range(3)]
+    [t.start() for t in ths]
+    [t.join(10) for t in ths]
+    assert len(got) == 3, got
+    client()
+    assert len(got) == 4
+
+    # 3-4 只綁 localhost
+    assert 'host="127.0.0.1"' in (Path(__file__).parent.parent / "api.py").read_text(encoding="utf-8")
+    store.db.close()  # Windows 不能刪除開著的檔案
+
+print("PASS")
