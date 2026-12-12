@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from calc.aggregate import agg_10s, macd_1m
+from calc.aggregate import agg_10s, macd_1m, skew_events, skew_series
 from calc.atm import parse_weight
 from calc.common import parse_number
 from calc.volatility import VolResult, balance
@@ -222,6 +222,28 @@ def create_app(cfg, src):
                 {"offset": o, "strike": k, "call_vol": c, "put_vol": p} for _, o, k, c, p in grp]), cfg["options"]["step"])
             out.append([t, center, *((b["price"], b["strike"], b["closest_strike"]) if b else (None,) * 3), fut.get(t)])
         return {"columns": ["time", "atm", "balance_price", "balance_strike", "closest_strike", "futures"], "rows": out}
+
+    @app.get("/api/volatility/skew")
+    def get_skew(start: Start = None, end: End = None):
+        """下檔偏斜（點數版，見 calc.volatility.skew）：每 10 秒 skew 與 15 分鐘變化，附期貨對照，
+        以及本區間 Δskew 事件分組統計（需求壓力疑似 vs 資訊疑似，見 calc.aggregate.skew_events）。
+        預設從今天 08:00 起，統計才有足夠的 30/60 分鐘後續資料。"""
+        s, e = time_range(start, end, from_0800)
+        # shortcut: 同 balance 端點，10 秒內價平換檔時該桶混到新舊履約價；只影響換檔那一桶
+        rows = query("SELECT substr(ts, 1, 18) || '0', offset, AVG(put_vol) FROM vol_strike "
+                     "WHERE ts >= ? AND ts < ? AND offset IN (-2, 0) GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+        fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
+        by_t = {}
+        for t, offset, put in rows:
+            by_t.setdefault(t, {})[offset] = put
+        series = []
+        for t in sorted(by_t):
+            p = by_t[t]
+            sk = p[-2] - p[0] if p.get(-2) is not None and p.get(0) is not None else None
+            series.append((datetime.strptime(t, TS), sk, fut.get(t)))
+        out = [[t.strftime(TS), sk, ds, f, df] for t, sk, ds, f, df in skew_series(series)]
+        return {"columns": ["time", "skew", "dskew15", "futures", "dfut15"], "rows": out,
+                "stats": skew_events(series)}
 
     @app.get("/api/weighted")
     def get_weighted(start: Start = None, end: End = None):

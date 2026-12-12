@@ -9,7 +9,7 @@ from pathlib import Path
 
 from calc.atm import is_friday_contract, option_symbol, strike_ladder, target_price
 from calc.common import parse_number, round_to_strike
-from calc.volatility import apply_opening, balance, calc_block
+from calc.volatility import apply_opening, balance, calc_block, skew
 from calc.weighted import totals
 from compare import compare_file, ok, summary
 
@@ -124,6 +124,7 @@ class Engine:
             res[name], self.snaps[name] = calc_block(name, rows, self.snaps.get(name))
         judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
         judge_r.balance = balance(judge_r, o["step"])
+        judge_r.skew = skew(judge_r)
 
         if not (self.baseline and self.baseline[0] == now.date()):  # 重啟時沿用 DB 裡今天的開盤基準
             self.baseline = self.store.get_opening(now.date()) or self.baseline

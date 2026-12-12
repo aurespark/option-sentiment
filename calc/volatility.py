@@ -24,6 +24,7 @@ class VolResult:
     # 每一檔明細：{offset（相對價平第幾檔）, strike, call_vol, put_vol（無效為 None）, call_adv, put_adv}
     strikes: list = field(default_factory=list)
     balance: dict | None = None  # 見 balance()，由 engine 填
+    skew: float | None = None  # 見 skew()，由 engine 填（只算判斷價平）
 
 
 def call_vol(center, strike, mid):
@@ -109,3 +110,16 @@ def balance(r, step):
     price = r.atm_strike + median(v for _, _, v in d)
     _, k, diff = min(d, key=lambda t: (abs(t[2]), t[0]))
     return {"price": price, "strike": round_to_strike(price, step), "closest_strike": k, "closest_diff": diff, "n": len(d)}
+
+
+def skew(r):
+    """下檔偏斜（點數版）：價平下 2 檔 Put 波動 − 價平 Put 波動，任一檔無效回 None。
+    波動本身是時間價值（點），所以這是「下檔 Put 相對價平貴多少」，通常為負；
+    往上（變不負）代表下檔 Put 被買貴——避險/需求壓力或看空資訊，要配合期貨同向與否分辨
+    （Bollen & Whaley 2004；Gârleanu 等 2009；段昌文 2013）。分辨統計見 calc.aggregate.skew_events。
+    # shortcut: 點數版不是 IV skew（文獻定義 IV(下2檔Put) − IV(價平)）；IV 版要到期時間與
+    # Black-Scholes 反解、近到期不穩定，先用現有資料驗證方向，證實有用再升級。"""
+    p = {x["offset"]: x["put_vol"] for x in r.strikes}
+    if p.get(-2) is None or p.get(0) is None:
+        return None
+    return p[-2] - p[0]

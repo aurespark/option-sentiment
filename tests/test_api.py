@@ -52,6 +52,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert bal["columns"][-1] == "futures" and len(bal["rows"]) == 3, bal
     t, atm, price, strike, closest, fut = bal["rows"][0]
     assert (t, atm, strike, fut) == ("2026-12-07 10:00:00", 38900.0, round(price / 50) * 50, 38930.0), bal["rows"][0]
+    assert isinstance(s["volatility"][0]["skew"], float) and s["volatility"][1]["skew"] is None  # 只算判斷價平
+    sk = c.get("/api/volatility/skew", params=day).json()
+    assert sk["columns"] == ["time", "skew", "dskew15", "futures", "dfut15"] and len(sk["rows"]) == 3, sk
+    assert sk["rows"][0][1] is not None and sk["rows"][0][2] is None  # 還沒有 15 分鐘前
+    assert set(sk["stats"]["groups"]) == {"demand", "info", "other"}
     m = c.get("/api/weighted/macd", params=day).json()
     assert len(m["rows"]) == 1 and m["columns"][-1] == "signal"
     assert c.get("/api/log", params={"limit": 5}).status_code == 200

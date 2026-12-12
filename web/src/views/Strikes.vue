@@ -11,16 +11,18 @@ const label = (o) => (o === 0 ? '價平' : o > 0 ? `+${o}` : `${o}`)
 // 走勢：每 10 秒重抓近 2 小時的 10 秒平均（不在前端累積，4-3）
 const hist = ref(null)
 const bal = ref(null)
+const skew = ref(null)
 const error = ref('')
 async function load() {
   try {
-    const [a, b] = await Promise.all(['/api/volatility/strikes', '/api/volatility/balance'].map(async (u) => {
+    const [a, b, s] = await Promise.all(['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew'].map(async (u) => {
       const r = await fetch(u)
       if (!r.ok) throw new Error(`${u} ${r.status}`)
       return r.json()
     }))
     hist.value = a
     bal.value = b
+    skew.value = s
     error.value = ''
   } catch (e) {
     error.value = `走勢讀取失敗：${e.message}`
@@ -81,6 +83,34 @@ const balOption = computed(() => {
     ],
   }
 })
+// Skew 走勢與事件分組：skew 往上 = 下檔 Put 被買貴；同期貨未動疑需求壓力（預期反轉），
+// 期貨同向疑資訊（預期續走）。統計是今天 08:00 起的事件（門檻見 API stats.thresh/flat）。
+const skewOption = computed(() => {
+  if (!skew.value?.rows.length) return null
+  const c = skew.value.columns
+  const col = (n) => skew.value.rows.map((r) => r[c.indexOf(n)])
+  return {
+    tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
+    legend: {},
+    grid: { left: 64, right: 24, top: 48 },
+    dataZoom: [{ type: 'inside' }, {}],
+    xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
+    yAxis: { type: 'value', scale: true },
+    series: [
+      { name: 'Skew（點）', type: 'line', showSymbol: false, data: col('skew'), color: '#0e7c4a', lineStyle: { width: 2 } },
+      { name: 'ΔSkew 15分', type: 'line', showSymbol: false, data: col('dskew15'), color: '#c8102e', lineStyle: { width: 1.5, type: 'dashed' } },
+    ],
+  }
+})
+const skewGroups = computed(() => {
+  const g = skew.value?.stats?.groups
+  if (!g) return []
+  const label = { demand: '疑需求壓力（期貨未動）', info: '疑資訊（期貨同向）', other: '其他' }
+  const pct = (v) => (v == null ? '--' : `${Math.round(v * 100)}%`)
+  return Object.entries(g).map(([k, v]) => ({ label: label[k], n: v.n,
+    h30: `${pct(v.h30.reversal_rate)} / ${pct(v.h30.fut_hit_rate)}（n=${v.h30.n}）`,
+    h60: `${pct(v.h60.reversal_rate)} / ${pct(v.h60.fut_hit_rate)}（n=${v.h60.n}）` }))
+})
 </script>
 
 <template>
@@ -93,6 +123,24 @@ const balOption = computed(() => {
     <h2 id="h-bal">平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
     <Chart v-if="balOption" :option="balOption" label="台指期、判斷價平、中位數平衡價、最小差履約價的走勢" />
     <p v-else class="empty">這段時間沒有紀錄。</p>
+  </section>
+
+  <section aria-labelledby="h-skew">
+    <h2 id="h-skew">Skew 下檔偏斜<small>10 秒平均，今天 08:00 起；下2檔 Put − 價平 Put（點）</small></h2>
+    <Chart v-if="skewOption" :option="skewOption" label="Skew 與 15 分鐘變化的走勢" />
+    <p v-else class="empty">這段時間沒有紀錄。</p>
+    <div v-if="skewGroups.length" class="scroll">
+      <table class="table table-compact">
+        <thead><tr class="table-row"><th class="table-heading" scope="col">ΔSkew 事件分組</th><th class="table-heading table-numeric" scope="col">事件數</th>
+          <th class="table-heading table-numeric" scope="col">30分後 反轉 / 期貨命中</th><th class="table-heading table-numeric" scope="col">60分後 反轉 / 期貨命中</th></tr></thead>
+        <tbody>
+          <tr v-for="g in skewGroups" :key="g.label" class="table-row">
+            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </section>
 
   <section aria-labelledby="h-hist">

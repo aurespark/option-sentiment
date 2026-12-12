@@ -3,10 +3,10 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from calc.aggregate import agg_10s, macd_1m
+from calc.aggregate import agg_10s, macd_1m, skew_events, skew_series
 from calc.atm import is_friday_contract, option_symbol, parse_weight, should_use_spot, strike_ladder, target_price
 from calc.common import parse_number, round_to_strike
-from calc.volatility import VolResult, apply_opening, balance, calc_block, call_vol, put_vol
+from calc.volatility import VolResult, apply_opening, balance, calc_block, call_vol, put_vol, skew
 from calc.weighted import stock_flow, totals
 
 FIX = Path(__file__).parent / "fixtures"
@@ -118,6 +118,28 @@ b = balance(vr(100, [(50, 30, 5), (100, 30, 5), (150, 20, 25)]), 50)
 assert (b["closest_strike"], b["price"], b["strike"]) == (150, 125, 150), b
 assert balance(vr(100, [(100, 30, 30)]), 50)["closest_strike"] == 100
 assert balance(vr(100, [(100, None, 5)]), 50) is None and balance(VolResult("x"), 50) is None
+
+# Skew（點數版）：價平下 2 檔 Put − 價平 Put；用上面 live 實測數字 1150 − 1180 = -30
+assert skew(live) == -30
+assert skew(vr(100, [(100, 30, 30)])) is None  # 缺 -2 檔
+assert skew(vr(100, [(0, 30, None), (50, 30, 5), (100, 30, 30)])) is None  # -2 檔無效
+
+# Δskew 事件分組：每分鐘一列。需求組：09:30 skew 跳 +15、期貨不動，10:00 跳回（反轉）
+t0 = at(MON, 9)
+rows = [(t0 + timedelta(minutes=i), -15.0 if 30 <= i < 60 else -30.0, 39000.0) for i in range(181)]
+assert skew_series(rows)[30][2] == 15.0 and skew_series(rows)[10][2] is None  # 還沒有 15 分鐘前
+st = skew_events(rows)
+assert st["groups"]["demand"]["n"] == 2 and st["groups"]["info"]["n"] == 0
+assert st["groups"]["demand"]["h30"]["reversal_rate"] == 0.5  # 上跳後 30 分反轉、下跳後維持
+# 資訊組：skew 跳 +15 同期貨跌 50，之後期貨再跌 30 → 命中、skew 不反轉
+rows = [(t0 + timedelta(minutes=i), -15.0 if i >= 30 else -30.0,
+         39000.0 - (50 if i >= 30 else 0) - (30 if i >= 60 else 0)) for i in range(181)]
+st = skew_events(rows)
+assert st["groups"]["info"]["n"] == 1 and st["groups"]["demand"]["n"] == 0
+assert st["groups"]["info"]["h30"] == {"n": 1, "reversal_rate": 0.0, "fut_hit_rate": 1.0, "fut_avg_pts": 30.0}
+# 小變化不算事件；缺資料不爆
+assert skew_events([(t0 + timedelta(minutes=i), -30.0 + (i % 3), None) for i in range(181)])["groups"]["demand"]["n"] == 0
+assert skew_events([])["groups"]["other"]["h60"]["reversal_rate"] is None
 
 # 1-11、1-12 開盤基準：同一日曆日只鎖一次
 def block(c, p):

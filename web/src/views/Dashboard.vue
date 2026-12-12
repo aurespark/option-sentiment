@@ -64,6 +64,7 @@ const ticker = computed(() => [
         <dl class="kv big">
           <div><dt>C-P 波動</dt><dd :class="signed(judge?.cp_vol).cls">{{ signed(judge?.cp_vol).text }}</dd></div>
           <div><dt>進退差</dt><dd :class="signed(judge?.adv_diff).cls">{{ signed(judge?.adv_diff).text }}</dd></div>
+          <div><dt>Skew（下2檔Put−價平Put）</dt><dd :class="signed(judge?.skew).cls">{{ signed(judge?.skew).text }}</dd></div>
         </dl>
         <dl class="kv">
           <div><dt>開盤 Call / Put</dt><dd>{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
