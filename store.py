@@ -25,6 +25,17 @@ CREATE TABLE IF NOT EXISTS weighted_list(date TEXT, rank INT, code TEXT, name TE
 CREATE TABLE IF NOT EXISTS opening(date TEXT PRIMARY KEY, judge_call REAL, judge_put REAL, custom_call REAL, custom_put REAL);
 CREATE TABLE IF NOT EXISTS daily(date TEXT, key TEXT, value REAL, PRIMARY KEY(date, key));
 CREATE TABLE IF NOT EXISTS log(ts TEXT, module TEXT, level TEXT, message TEXT);
+-- 研究用即時原始資料（驗證 skew/平衡價/價差假設；衍生表只有波動點數，無法重算或稽核報價品質）
+CREATE TABLE IF NOT EXISTS option_quote(
+    ts TEXT, contract TEXT, offset INT, strike REAL,
+    call_bid REAL, call_price REAL, call_ask REAL, put_bid REAL, put_price REAL, put_ask REAL);
+CREATE INDEX IF NOT EXISTS ix_option_quote_ts ON option_quote(ts);
+CREATE TABLE IF NOT EXISTS research(
+    ts TEXT, contract TEXT, atm REAL, spot REAL, futures REAL, target REAL,
+    skew REAL, cp_vol REAL, balance_price REAL, balance_strike REAL,
+    fut_volume REAL, fut_bid_size REAL, fut_ask_size REAL, fut_bid_contract REAL, fut_ask_contract REAL,
+    weighted_buy REAL, weighted_sell REAL, weighted_diff REAL);
+CREATE INDEX IF NOT EXISTS ix_research_ts ON research(ts);
 """
 # 欄位標題與 v6.1 匯出的 CSV 相同
 VOL_HEADER = ["時間", "契約", "區塊", "價平", "Call波動", "Put波動", "C-P波動", "價平Call波動", "價平Put波動",
@@ -64,6 +75,22 @@ class Store:
 
     def add_market(self, now, spot, futures, target):
         self.db.execute("INSERT INTO market VALUES(?,?,?,?)", (now.strftime(TS), spot, futures, target))
+
+    def add_option_quotes(self, now, contract, rows):
+        """判斷價平上下檔的原始 Bid/Price/Ask 每秒各一列；rows=(offset, strike, cb, cp, ca, pb, pp, pa)。"""
+        self.db.executemany("INSERT INTO option_quote VALUES(?,?,?,?,?,?,?,?,?,?)", [
+            (now.strftime(TS), contract, *r) for r in rows])
+
+    def add_research(self, now, contract, atm, spot, futures, target, r,
+                     fut_volume, fut_bid_size, fut_ask_size, fut_bid_contract, fut_ask_contract, weighted):
+        """每秒一列研究快照：指標（skew/C-P/平衡價）+ 期貨量與委買賣量 + 權值股買賣力道。
+        期貨深度欄位本來就有訂閱、之前沒存；weighted 夜盤無資料時為 None。"""
+        b = r.balance or {}
+        buy, sell, diff = (weighted[3], weighted[4], weighted[5]) if weighted else (None, None, None)
+        self.db.execute("INSERT INTO research VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+            now.strftime(TS), contract, atm, spot, futures, target, r.skew, r.cp_vol,
+            b.get("price"), b.get("strike"), fut_volume, fut_bid_size, fut_ask_size,
+            fut_bid_contract, fut_ask_contract, buy, sell, diff))
 
     def add_weighted(self, now, seq, totals):
         self.db.execute("INSERT INTO weighted VALUES(?,?,?,?,?,?,?,?)", (now.strftime(TS), seq, *totals))

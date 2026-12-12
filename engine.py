@@ -136,7 +136,21 @@ class Engine:
         for r in (judge_r, custom_r):
             self.store.add_vol(now, self.contract, r)
         self.store.add_strikes(now, judge_r)
-        self.store.add_market(now, parse_number(self.q.get(SPOT)), parse_number(self.q.get(self.fut_item)), price)
+        spot_v, fut_v = parse_number(self.q.get(SPOT)), parse_number(self.q.get(self.fut_item))
+        self.store.add_market(now, spot_v, fut_v, price)
+        if self.cfg.get("research", {}).get("enabled", True):
+            # 研究用原始資料：選擇權 Bid/Price/Ask（Price 已訂閱但之前沒用）+ 每秒研究快照。
+            # 不新增 DDE 訂閱，全部用已訂閱的 item；量約 option_quote 11 列/秒。
+            half = o["levels"] // 2
+            raw = [(i - half, k,
+                    *(parse_number(self.q.get(self.sym(cp, k, f))) for cp in "CP" for f in OPT_FIELDS))
+                   for i, k in enumerate(self.blocks[BLOCKS[0]])]
+            self.store.add_option_quotes(now, self.contract, raw)
+            fut = self.fut_item.rsplit("-", 1)[0]
+            depth = [parse_number(self.q.get(f"{fut}-{f}")) for f in
+                     ("TotalVolume", "NWTotalBidSize", "NWTotalAskSize", "NWTotalBidContract", "NWTotalAskContract")]
+            self.store.add_research(now, self.contract, judge, spot_v, fut_v, price, judge_r,
+                                    *depth, self.latest.get("weighted"))
         self.latest.update(time=now, atm=dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
                            volatility=(judge_r, custom_r))
 

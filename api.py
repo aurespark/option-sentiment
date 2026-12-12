@@ -21,7 +21,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
@@ -244,6 +244,28 @@ def create_app(cfg, src):
         out = [[t.strftime(TS), sk, ds, f, df] for t, sk, ds, f, df in skew_series(series)]
         return {"columns": ["time", "skew", "dskew15", "futures", "dfut15"], "rows": out,
                 "stats": skew_events(series)}
+
+    @app.get("/api/research/status")
+    def get_research_status(start: Start = None, end: End = None):
+        """研究資料收集狀況：筆數、時間範圍、skew/期貨深度欄位完整率，確認資料夠不夠做驗證。"""
+        s, e = time_range(start, end, from_0800)
+        r = query("SELECT COUNT(*), MIN(ts), MAX(ts), COUNT(skew), COUNT(fut_bid_size), COUNT(weighted_diff) "
+                  "FROM research WHERE ts >= ? AND ts < ?", (s, e))[0]
+        q = query("SELECT COUNT(*), COUNT(call_bid), COUNT(put_bid) FROM option_quote WHERE ts >= ? AND ts < ?", (s, e))[0]
+        return {"start": s, "end": e, "research_rows": r[0], "first": r[1], "last": r[2],
+                "skew_rows": r[3], "fut_depth_rows": r[4], "weighted_rows": r[5],
+                "option_quote_rows": q[0], "call_bid_rows": q[1], "put_bid_rows": q[2]}
+
+    @app.get("/api/research/export")
+    def export_research(table: Literal["research", "option_quote"] = "research",
+                        start: Start = None, end: End = None):
+        """匯出研究資料 CSV（UTF-8 BOM，Excel 可直接開），供離線驗證分析。"""
+        s, e = time_range(start, end, from_0800)
+        rows = query(f"SELECT * FROM {table} WHERE ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        cols = [d[1] for d in query(f"PRAGMA table_info({table})")]
+        body = "\ufeff" + "\n".join([",".join(cols)] + [",".join("" if v is None else str(v) for v in r) for r in rows])
+        return Response(body, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{table}.csv"'})
 
     @app.get("/api/weighted")
     def get_weighted(start: Start = None, end: End = None):

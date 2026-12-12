@@ -57,6 +57,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sk["columns"] == ["time", "skew", "dskew15", "futures", "dfut15"] and len(sk["rows"]) == 3, sk
     assert sk["rows"][0][1] is not None and sk["rows"][0][2] is None  # 還沒有 15 分鐘前
     assert set(sk["stats"]["groups"]) == {"demand", "info", "other"}
+    rs = c.get("/api/research/status", params=day).json()
+    assert rs["research_rows"] == 30 and rs["option_quote_rows"] == 30 * 11 and rs["skew_rows"] == 30, rs
+    assert rs["fut_depth_rows"] == 30 and rs["call_bid_rows"] == 30 * 11, rs
+    exp = c.get("/api/research/export", params=day)
+    assert exp.status_code == 200 and exp.text.startswith("\ufeffts,contract,atm") and exp.text.count("\n") == 30, exp.text[:80]
+    exp2 = c.get("/api/research/export", params={**day, "table": "option_quote"})
+    assert exp2.text.count("\n") == 30 * 11 and "call_bid" in exp2.text.splitlines()[0]
+    assert c.get("/api/research/export", params={**day, "table": "log"}).status_code == 422
     m = c.get("/api/weighted/macd", params=day).json()
     assert len(m["rows"]) == 1 and m["columns"][-1] == "signal"
     assert c.get("/api/log", params={"limit": 5}).status_code == 200

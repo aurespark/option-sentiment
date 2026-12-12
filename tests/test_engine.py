@@ -23,11 +23,16 @@ def at(day, hh, mm=0, ss=0):
 def fake_quotes(spot, quotes=None):
     """價平附近 ±10 檔都給報價；權值股成交價=委賣價（算買進）。"""
     q = quotes if quotes is not None else {}
-    q.update({"TSE.TW-Price": str(spot), "FITXN12.TF-Price": str(spot + 50)})
+    q.update({"TSE.TW-Price": str(spot), "FITXN12.TF-Price": str(spot + 50),
+              "FITXN12.TF-TotalVolume": "12345", "FITXN12.TF-NWTotalBidSize": "300",
+              "FITXN12.TF-NWTotalAskSize": "280", "FITXN12.TF-NWTotalBidContract": "40",
+              "FITXN12.TF-NWTotalAskContract": "38"})
     for k in range(int(spot) // 50 * 50 - 500, int(spot) // 50 * 50 + 550, 50):
         for wk in ("4",):
             q[f"TX{wk}N12C{k}.TF-Bid"], q[f"TX{wk}N12C{k}.TF-Ask"] = str(max(1, spot - k + 100)), str(max(2, spot - k + 102))
             q[f"TX{wk}N12P{k}.TF-Bid"], q[f"TX{wk}N12P{k}.TF-Ask"] = str(max(1, k - spot + 100)), str(max(2, k - spot + 102))
+            q[f"TX{wk}N12C{k}.TF-Price"] = q[f"TX{wk}N12C{k}.TF-Bid"]
+            q[f"TX{wk}N12P{k}.TF-Price"] = q[f"TX{wk}N12P{k}.TF-Bid"]
     for code, _, _ in TOP:
         q.update({f"{code}.TW-Bid": "99", f"{code}.TW-Ask": "100", f"{code}.TW-Price": "100",
                   f"{code}.TW-TotalVolume": "5000", f"{code}.TW-Volume": "2"})
@@ -102,6 +107,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[0] for r in e.store.db.execute("SELECT seq FROM weighted ORDER BY rowid")] == list(range(1, 61))
     w = e.store.db.execute("SELECT amount, buy, sell, diff FROM weighted LIMIT 1").fetchone()
     assert w[0] == 10 * 2 * 100 * 1000 and w[1] > 0 and w[2] == 0 and w[3] == w[1]
+    # 研究資料：每秒 1 列 research + 11 列 option_quote 原始報價，期貨深度與 skew 有存
+    assert count(e, "research") == 60 and count(e, "option_quote") == 60 * 11
+    r = e.store.db.execute("SELECT atm, futures, skew, fut_volume, fut_bid_size, weighted_diff "
+                           "FROM research ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert r[0] == 38900 and r[1] == 38930 and r[2] is not None and r[3] == 12345 and r[4] == 300 and r[5] > 0, r
+    oq = e.store.db.execute("SELECT offset, strike, call_bid, call_price, put_ask FROM option_quote "
+                            "WHERE offset = 0 ORDER BY rowid DESC LIMIT 1").fetchone()
+    assert oq[1] == 38900 and oq[2] is not None and oq[3] == oq[2] and oq[4] is not None, oq
 
     # 開盤基準：重啟同一天沿用 DB 裡的值
     e2 = Engine(e.cfg, e.store, fake_quotes(39500), lambda s: None)
