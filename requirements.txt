@@ -3,3 +3,4 @@ fastapi==0.166.0
 uvicorn==0.56.0
 websockets==17.4  # uvicorn 的 WebSocket 支援；沒裝的話 /ws 會回 404
 httpx==0.29.0  # 只有測試（FastAPI TestClient）用到
+pywinauto==0.6.9  # start.bat 自動登入 XQ（xq_start.py）

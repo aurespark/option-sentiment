@@ -180,7 +180,7 @@ XQ ──DDE advise──▶ [Python 單一程序, Windows]
 
 雙軌並行（5-1～5-3）怎麼跑：
 1. Excel v6.1 的 Config!B2 改成 `@XQCTS|Quote!`（v6.1 原本是 XQFAP），和 Python 同時接同一個 XQ。
-2. `.venv\Scripts\python api.py` 照常跑；每天 14:20、05:35 自動比對 `config.toml` 的 `compare.excel_csv_dir`，結果在 Log 頁（module = compare）。不明差異明細在 `data/compare/*_diff.csv`。
+2. `.venv\Scripts\python api.py` 照常跑；每天 14:20、05:35 自動比對 `compare.excel_csv_dir`（本機路徑寫在 `config.local.toml`），結果在 Log 頁（module = compare）。不明差異明細在 `data/compare/*_diff.csv`。
 3. 手動補比：`python compare.py --excel <Excel 的 CSV 資料夾> --python data/csv [--date yyyymmdd]`。
 4. 連續 5 個交易日（含夜盤）每個檔案都是 `不明差異 0 列` → 停用 Excel。鄰秒相符、缺秒是兩邊取樣時間不同，不擋停用，但缺秒比例異常高要查。
 
