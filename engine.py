@@ -9,22 +9,29 @@ from pathlib import Path
 
 from calc.atm import is_friday_contract, option_symbol, strike_ladder, target_price
 from calc.common import parse_number, round_to_strike
-from calc.volatility import apply_opening, balance, calc_block, skew
+from calc.volatility import apply_opening, balance, calc_block, pc_ratio, skew, skew_norm, spread_atm
 from calc.weighted import totals
 from compare import compare_file, ok, summary
 
 SPOT = "TSE.TW-Price"
 FUT_ROOTS = ("FITX", "FIMTX", "FITM", "FITE", "FITF", "FICDF", "FIQFF")
-FUT_FIELDS = ("Name", "Price", "TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
-              "NWTotalAskContract", "NWTotalAskSize", "NWTotalEachBidSize", "NWTotalEachAskSize")
+# 精簡訂閱（2026-12-19）：期貨矩陣原本 7 種×日/夜×近/遠×9 欄位=252 個 item，
+# 計算只用台指期近月（FITXN近月）的 Price 與深度、其餘僅供顯示頁。
+# 改為：台指期近月保留 Price+量+深度（研究用），其他期貨只訂 Price 顯示；
+# Name/EachBid/EachAsk 計算未用、不再訂閱（顯示頁名稱改用代號、均買/均賣拿掉）。
+FUT_DEPTH_FIELDS = ("TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
+                    "NWTotalAskContract", "NWTotalAskSize")
 STOCK_FIELDS = ("Bid", "Ask", "Price", "TotalVolume", "Volume")
-OPT_FIELDS = ("Bid", "Price", "Ask")
+OPT_FIELDS = ("Bid", "Price", "Ask")  # Price 是研究原始資料，保留
+PCR_FIELDS = ("TotalVolume", "OpenInterest")  # PCR 用；XQ 欄位未實機驗證，config 開關後、預設關
 BLOCKS = ("判斷價平", "自定價平")
 
 # (時間, 任務)；13:45 停止波動時記錄現貨收盤（VBA SaveDaySpotClose）
 # 05:35 / 14:20 比對 Excel 同時段匯出的 CSV（階段 5 雙軌並行；Excel 也在 05:30 / 14:15 匯出）
-TASKS = ((time(5, 30), "export_night"), (time(5, 35), "compare_night"), (time(8, 0), "premarket"),
-         (time(13, 45), "spot_close"), (time(14, 15), "export_day"), (time(14, 20), "compare_day"))
+# 05:40 夜盤結束後匯出研究資料 zip（一交易日一檔，見 task_export_research）
+TASKS = ((time(5, 30), "export_night"), (time(5, 35), "compare_night"), (time(5, 40), "export_research"),
+         (time(8, 0), "premarket"), (time(13, 45), "spot_close"), (time(14, 15), "export_day"),
+         (time(14, 20), "compare_day"))
 
 
 def in_vol_window(t):
@@ -56,17 +63,21 @@ class Engine:
         self.leg = cfg["options"]["fri" if is_friday_contract(self.contract) else "wed"]
         self.fut_item = f"FITXN{cfg['futures']['near']}.TF-Price"
         self.csv_dir = Path(cfg["paths"]["csv_dir"])
+        self.export_dir = Path(cfg["paths"].get("export_dir") or self.csv_dir.parent / "export")
+        self.pcr_enabled = bool(cfg.get("research", {}).get("pcr_enabled", False))
         self.opt_key, self.blocks, self.snaps, self.opt_items = None, {}, {}, set()  # 下一秒重掛選擇權
         self._resubscribe()
 
     # ---- 訂閱 ----
     def base_items(self):
         f = self.cfg["futures"]
-        items = {SPOT, self.fut_item, "TPFI.TW-Price"}
-        for root in FUT_ROOTS:
+        items = {SPOT, "TPFI.TW-Price"}
+        for root in FUT_ROOTS:  # 其他期貨只訂 Price 顯示
             for n in ("", "N"):
                 for m in (f["near"], f["far"]):
-                    items |= {f"{root}{n}{m}.TF-{fld}" for fld in FUT_FIELDS}
+                    items.add(f"{root}{n}{m}.TF-Price")
+        fut = self.fut_item.rsplit("-", 1)[0]  # 台指期近月保留量與深度（研究用）
+        items |= {f"{fut}-{fld}" for fld in FUT_DEPTH_FIELDS}
         items |= {f"{code}.TW-{fld}" for code, _, _ in self.stocks for fld in STOCK_FIELDS}
         return items
 
@@ -114,6 +125,9 @@ class Engine:
             self.blocks = {BLOCKS[0]: strike_ladder(judge, o["step"], o["levels"]),
                            BLOCKS[1]: strike_ladder(custom, o["step"], o["levels"])}
             self.opt_items = {self.sym(cp, k, f) for ks in self.blocks.values() for k in ks for cp in "CP" for f in OPT_FIELDS}
+            if self.pcr_enabled:  # PCR 只算判斷價平上下檔，不為自定區塊多訂量/OI
+                self.opt_items |= {self.sym(cp, k, f) for k in self.blocks[BLOCKS[0]]
+                                   for cp in "CP" for f in PCR_FIELDS}
             self._resubscribe()
             self.store.log("options", "INFO", f"掛載選擇權：{mode} {wtext} 目標價 {price:.2f}，判斷價平 {judge}，自定價平 {custom}", now)
 
@@ -125,6 +139,8 @@ class Engine:
         judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
         judge_r.balance = balance(judge_r, o["step"])
         judge_r.skew = skew(judge_r)
+        judge_r.spread_atm = spread_atm(judge_r)
+        judge_r.skew_norm = skew_norm(judge_r)
 
         if not (self.baseline and self.baseline[0] == now.date()):  # 重啟時沿用 DB 裡今天的開盤基準
             self.baseline = self.store.get_opening(now.date()) or self.baseline
@@ -138,21 +154,32 @@ class Engine:
         self.store.add_strikes(now, judge_r)
         spot_v, fut_v = parse_number(self.q.get(SPOT)), parse_number(self.q.get(self.fut_item))
         self.store.add_market(now, spot_v, fut_v, price)
+        pcr = None
+        if self.pcr_enabled:
+            ks = self.blocks[BLOCKS[0]]
+            pcr = {"volume": pc_ratio([parse_number(self.q.get(self.sym("C", k, "TotalVolume"))) for k in ks],
+                                      [parse_number(self.q.get(self.sym("P", k, "TotalVolume"))) for k in ks]),
+                   "oi": pc_ratio([parse_number(self.q.get(self.sym("C", k, "OpenInterest"))) for k in ks],
+                                  [parse_number(self.q.get(self.sym("P", k, "OpenInterest"))) for k in ks])}
         if self.cfg.get("research", {}).get("enabled", True):
-            # 研究用原始資料：選擇權 Bid/Price/Ask（Price 已訂閱但之前沒用）+ 每秒研究快照。
-            # 不新增 DDE 訂閱，全部用已訂閱的 item；量約 option_quote 11 列/秒。
+            # 研究用原始資料：選擇權 Bid/Price/Ask + 每秒研究快照；PCR 開關開時
+            # 另存各檔 TotalVolume/OpenInterest。量約 option_quote 11 列/秒。
             half = o["levels"] // 2
-            raw = [(i - half, k,
-                    *(parse_number(self.q.get(self.sym(cp, k, f))) for cp in "CP" for f in OPT_FIELDS))
-                   for i, k in enumerate(self.blocks[BLOCKS[0]])]
+            raw = []
+            for i, k in enumerate(self.blocks[BLOCKS[0]]):
+                quote = [parse_number(self.q.get(self.sym(cp, k, f))) for cp in "CP" for f in OPT_FIELDS]
+                vols = [parse_number(self.q.get(self.sym(cp, k, f))) if self.pcr_enabled else None
+                        for f in PCR_FIELDS for cp in "CP"]  # call_volume, put_volume, call_oi, put_oi
+                raw.append((i - half, k, *quote, *vols))
             self.store.add_option_quotes(now, self.contract, raw)
             fut = self.fut_item.rsplit("-", 1)[0]
             depth = [parse_number(self.q.get(f"{fut}-{f}")) for f in
                      ("TotalVolume", "NWTotalBidSize", "NWTotalAskSize", "NWTotalBidContract", "NWTotalAskContract")]
             self.store.add_research(now, self.contract, judge, spot_v, fut_v, price, judge_r,
-                                    *depth, self.latest.get("weighted"))
+                                    *depth, self.latest.get("weighted"), pcr=pcr)
         self.latest.update(time=now, atm=dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
-                           volatility=(judge_r, custom_r))
+                           volatility=(judge_r, custom_r),
+                           pcr={"enabled": self.pcr_enabled, **(pcr or {})})
 
     def _weighted(self, now):
         if not self.stocks:
@@ -196,6 +223,26 @@ class Engine:
         end = now.replace(hour=5, minute=30, second=0)
         n = self.store.export_csv("volatility", start, end, self.csv_dir / f"Volatility_{start:%Y%m%d}_Night.csv")
         self.store.log("export", "INFO", f"夜盤匯出：波動 {n} 筆", now)
+
+    def task_export_research(self, now):
+        """每日自動匯出研究資料：一交易日一 zip（data/export/research-YYYY-MM-DD.zip，
+        檔名日期 = 日盤日期，涵蓋當日 08:00 到隔日 05:30 夜盤結束，內含 research.csv
+        與 option_quote.csv）。05:40 觸發；中途啟動會補跑近 8 天缺的檔案，
+        最近一個已結束的交易日重複執行覆寫同名檔、不重複產生；沒資料的日子不產生。
+        config [research] export_enabled = false 可關閉。"""
+        if not self.cfg.get("research", {}).get("export_enabled", True):
+            return
+        labels = [now.date() - timedelta(days=d) for d in range(8, 0, -1)
+                  if now >= (now - timedelta(days=d - 1)).replace(hour=5, minute=30, second=0, microsecond=0)]
+        for label in labels:
+            path = self.export_dir / f"research-{label:%Y-%m-%d}.zip"
+            if path.exists() and label != labels[-1]:
+                continue  # 已匯出過的舊日不重寫；最近一日覆寫同名檔
+            start = now.replace(year=label.year, month=label.month, day=label.day,
+                                hour=8, minute=0, second=0, microsecond=0)
+            n1, n2 = self.store.export_research_zip(start, start + timedelta(hours=21, minutes=30), path)
+            if n1 or n2:
+                self.store.log("export", "INFO", f"研究資料匯出：{path}（research {n1} 筆、option_quote {n2} 筆）", now)
 
     def task_compare_day(self, now):
         self._compare(f"{now:%Y%m%d}_Day", now)

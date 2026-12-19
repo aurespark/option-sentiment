@@ -25,6 +25,8 @@ class VolResult:
     strikes: list = field(default_factory=list)
     balance: dict | None = None  # 見 balance()，由 engine 填
     skew: float | None = None  # 見 skew()，由 engine 填（只算判斷價平）
+    spread_atm: float | None = None  # 見 spread_atm()，由 engine 填（只算判斷價平）
+    skew_norm: float | None = None  # 見 skew_norm()，由 engine 填（只算判斷價平）
 
 
 def call_vol(center, strike, mid):
@@ -123,3 +125,51 @@ def skew(r):
     if p.get(-2) is None or p.get(0) is None:
         return None
     return p[-2] - p[0]
+
+
+def _atm(r):
+    return next((x for x in r.strikes if x["offset"] == 0), {})
+
+
+def spread_atm(r):
+    """C−P 波動差（點數版）：價平 call_vol − put_vol，任一檔無效回 None。
+
+    call_vol/put_vol 在價平檔就是各自的 mid 時間價值（點），所以這是價平
+    Call 比 Put 貴多少點、會跨零，不是波動水準（Bali & Hovakimian 2009 的
+    方向假設、Chen 等 2014 臺指的波動假設用 |spread|，分開驗，見
+    calc.aggregate.spread_stats）。零新訂閱，舊 vol_strike 可重算。"""
+    a = _atm(r)
+    if a.get("call_vol") is None or a.get("put_vol") is None:
+        return None
+    return a["call_vol"] - a["put_vol"]
+
+
+def skew_norm(r):
+    """基準校正版 skew：skew / 價平跨式 mid（價平 call mid + put mid，點）。
+
+    價平檔 call_vol/put_vol 即 mid 時間價值，所以分母就是 option_quote
+    offset=0 的 call mid + put mid；分母 <= 0 或任一值缺失回 None（分母
+    不可跨零/近零）。指數 skew 本來就負、且隨到期時間價值衰減縮小，
+    除以跨式是把「下檔 Put 相對貴多少」換成相對尺度，與點數版 Δskew15
+    並排比較（Bakshi 等 2003 的校正解讀）；未在臺指日內驗證前不改 UI 門檻。"""
+    s, a = skew(r), _atm(r)
+    if s is None or a.get("call_vol") is None or a.get("put_vol") is None:
+        return None
+    straddle = a["call_vol"] + a["put_vol"]
+    return s / straddle if straddle > 0 else None
+
+
+def pc_ratio(call_values, put_values):
+    """Put/Call 比（總量版）：sum(Put) / sum(Call)，只計有值的檔。
+
+    回傳 dict（ratio/call/put/n_call/n_put）；任一邊完全沒值或 Call 合計
+    <= 0 時 ratio 為 None。無交易人身分拆分的總量 PCR 在臺指被散戶/國內
+    法人稀釋（Chang 等 2009；Chiu 等 2014），只當情緒對照、不當方向訊號。
+    # shortcut: 只涵蓋已訂閱的價平上下檔，不是全市場所有履約價的 PCR；
+    # 要全市場總量需訂閱全部履約價的量（訂閱數會爆），先驗證欄位再談。"""
+    calls = [v for v in call_values if v is not None]
+    puts = [v for v in put_values if v is not None]
+    call, put = sum(calls), sum(puts)
+    return {"ratio": put / call if calls and puts and call > 0 else None,
+            "call": call if calls else None, "put": put if puts else None,
+            "n_call": len(calls), "n_put": len(puts)}

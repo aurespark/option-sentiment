@@ -1,7 +1,10 @@
 """python -m tests.test_engine（在專案根目錄執行，不需要 XQ）。編號對應 PLAN.md 階段 2。"""
+import copy
 import csv
+import sqlite3
 import tempfile
 import tomllib
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -164,6 +167,91 @@ with tempfile.TemporaryDirectory() as tmp:
     assert a == b and len(a[0]) > 50 and len(a[1]) > 25
     adv = [r[11] for r in a[0] if r[2] == "判斷價平"]
     assert any(x == 1.0 for x in adv)  # Call 委買每秒 +1 → 進退 +1
+
+    # 精簡訂閱：期貨矩陣 252 → 台指期近月 Price+量+深度、其他期貨只 Price；
+    # 總訂閱（判斷=自定價平）370 → 151，自定價平不同時 436 → 217
+    e, subs = make(tmp, fake_quotes(38880))
+    e.tick(at(MON, 10))
+    items = subs[-1]
+    assert len(items) == 151, len(items)
+    assert "FITXN12.TF-TotalVolume" in items and "FITXN12.TF-NWTotalBidSize" in items
+    assert "FITX12.TF-Price" in items and "FITX12.TF-TotalVolume" not in items
+    assert "FICDFN01.TF-Price" in items and not any("-Name" in i or "Each" in i for i in items)
+    assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
+    assert not any("OpenInterest" in i for i in items)  # PCR 預設關，不訂量/OI
+    cfg2 = copy.deepcopy(e.cfg)
+    cfg2["options"]["custom_atm"] = 39500
+    e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
+    e2.tick(at(MON, 10))
+    assert len(subs[-1]) == 217, len(subs[-1])
+    # research 存 spread_atm/skew_norm，PCR 關閉時 PCR 欄位為 NULL
+    r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
+    assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
+    assert e.latest["pcr"] == {"enabled": False}
+
+    # PCR 開關開：多訂 44 個 item（判斷價平 11 檔×Call/Put×TotalVolume/OpenInterest），
+    # 計算/儲存正確；自定區塊不訂量/OI
+    q = fake_quotes(38880)
+    for k in range(38650, 39151, 50):
+        q[f"TX4N12C{k}.TF-TotalVolume"], q[f"TX4N12P{k}.TF-TotalVolume"] = "100", "200"
+        q[f"TX4N12C{k}.TF-OpenInterest"], q[f"TX4N12P{k}.TF-OpenInterest"] = "1000", "1500"
+    cfg3 = copy.deepcopy(CFG)
+    cfg3["research"]["pcr_enabled"] = True
+    cfg3["paths"] = {"db": ":memory:", "csv_dir": str(Path(tmp) / "csv")}
+    subs3 = []
+    e3 = Engine(cfg3, Store(":memory:"), q, subs3.append, fetch_top=lambda: TOP)
+    e3.tick(at(MON, 10))
+    assert len(subs3[-1]) == 151 + 44, len(subs3[-1])
+    assert e3.latest["pcr"]["volume"]["ratio"] == 2.0 and e3.latest["pcr"]["oi"]["ratio"] == 1.5
+    r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research LIMIT 1").fetchone()
+    assert r == (2.0, 1.5, 1100.0, 16500.0), r
+    oq = e3.store.db.execute("SELECT call_volume, put_volume, call_oi, put_oi FROM option_quote WHERE offset=0").fetchone()
+    assert oq == (100.0, 200.0, 1000.0, 1500.0), oq
+
+    # 每日研究資料 zip：檔名含日盤日期、內容列數、BOM；補跑不重複、重複執行覆寫同名
+    e, _ = make(tmp, fake_quotes(38880))
+    run(e, at(MON, 10), 5)              # 週一日盤 5 秒
+    run(e, at(MON, 20), 3)              # 週一夜盤 3 秒（同一個交易日檔案）
+    tue = MON + timedelta(days=1)
+    e.task_export_research(at(tue, 5, 40))
+    zpath = Path(tmp) / "export" / "research-2026-12-07.zip"
+    assert zpath.exists() and [p.name for p in zpath.parent.iterdir()] == ["research-2026-12-07.zip"]
+    with zipfile.ZipFile(zpath) as z:
+        assert z.namelist() == ["research.csv", "option_quote.csv"]
+        research_csv = z.read("research.csv")
+        assert research_csv.startswith(b"\xef\xbb\xbf")
+        assert research_csv.decode("utf-8-sig").count("\n") == 1 + 8
+        assert z.read("option_quote.csv").decode("utf-8-sig").count("\n") == 1 + 8 * 11
+    e.task_export_research(at(tue, 5, 40))   # 重複執行：覆寫同名、不多產生
+    assert [p.name for p in zpath.parent.iterdir()] == ["research-2026-12-07.zip"]
+    # 中途啟動補跑：刪掉檔案後週四才啟動，仍補出週一那份；沒資料的日子不產生
+    zpath.unlink()
+    e.task_export_research(at(MON + timedelta(days=3), 10))
+    assert zpath.exists() and len(list(zpath.parent.iterdir())) == 1
+    # config 可關閉
+    cfg4 = copy.deepcopy(e.cfg)
+    cfg4["research"] = {**cfg4.get("research", {}), "export_enabled": False}
+    e4 = Engine(cfg4, e.store, fake_quotes(38880), lambda s: None, fetch_top=lambda: TOP)
+    zpath.unlink()
+    e4.task_export_research(at(tue, 5, 40))
+    assert not zpath.exists()
+
+    # 舊 DB 升級：沒有新欄位的 research/option_quote 開檔時自動補欄位
+    old = Path(tmp) / "old.db"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE research(ts TEXT, contract TEXT, atm REAL, spot REAL, futures REAL, target REAL,"
+                " skew REAL, cp_vol REAL, balance_price REAL, balance_strike REAL, fut_volume REAL,"
+                " fut_bid_size REAL, fut_ask_size REAL, fut_bid_contract REAL, fut_ask_contract REAL,"
+                " weighted_buy REAL, weighted_sell REAL, weighted_diff REAL)")
+    con.execute("CREATE TABLE option_quote(ts TEXT, contract TEXT, offset INT, strike REAL, call_bid REAL,"
+                " call_price REAL, call_ask REAL, put_bid REAL, put_price REAL, put_ask REAL)")
+    con.commit()
+    con.close()
+    st_old = Store(str(old))
+    cols = {r[1] for r in st_old.db.execute("PRAGMA table_info(research)")}
+    assert {"spread_atm", "skew_norm", "pc_vol_ratio"} <= cols
+    assert "call_oi" in {r[1] for r in st_old.db.execute("PRAGMA table_info(option_quote)")}
+    st_old.db.close()
 
 # 終端機管道斷掉（WinError 233）時，log 仍寫進 DB、不拋例外
 import sys

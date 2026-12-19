@@ -1,8 +1,10 @@
 """SQLite 儲存與 CSV 匯出（取代 v6.1 的 Volatility / Weighted_stock / Log 工作表與 modCsvExport）。
 與 VBA 不同：匯出後不清除資料，全部保留在 DB。"""
 import csv
+import io
 import os
 import sqlite3
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -28,15 +30,24 @@ CREATE TABLE IF NOT EXISTS log(ts TEXT, module TEXT, level TEXT, message TEXT);
 -- 研究用即時原始資料（驗證 skew/平衡價/價差假設；衍生表只有波動點數，無法重算或稽核報價品質）
 CREATE TABLE IF NOT EXISTS option_quote(
     ts TEXT, contract TEXT, offset INT, strike REAL,
-    call_bid REAL, call_price REAL, call_ask REAL, put_bid REAL, put_price REAL, put_ask REAL);
+    call_bid REAL, call_price REAL, call_ask REAL, put_bid REAL, put_price REAL, put_ask REAL,
+    call_volume REAL, put_volume REAL, call_oi REAL, put_oi REAL);
 CREATE INDEX IF NOT EXISTS ix_option_quote_ts ON option_quote(ts);
 CREATE TABLE IF NOT EXISTS research(
     ts TEXT, contract TEXT, atm REAL, spot REAL, futures REAL, target REAL,
     skew REAL, cp_vol REAL, balance_price REAL, balance_strike REAL,
     fut_volume REAL, fut_bid_size REAL, fut_ask_size REAL, fut_bid_contract REAL, fut_ask_contract REAL,
-    weighted_buy REAL, weighted_sell REAL, weighted_diff REAL);
+    weighted_buy REAL, weighted_sell REAL, weighted_diff REAL,
+    spread_atm REAL, spread_abs REAL, skew_norm REAL,
+    pc_vol_ratio REAL, pc_oi_ratio REAL, call_volume REAL, put_volume REAL, call_oi REAL, put_oi REAL);
 CREATE INDEX IF NOT EXISTS ix_research_ts ON research(ts);
 """
+# 舊 DB 升級：CREATE TABLE IF NOT EXISTS 不會加欄位，缺的欄位在開檔時補上（舊資料該欄為 NULL）
+_ADDED_COLUMNS = {
+    "option_quote": ("call_volume", "put_volume", "call_oi", "put_oi"),
+    "research": ("spread_atm", "spread_abs", "skew_norm", "pc_vol_ratio", "pc_oi_ratio",
+                 "call_volume", "put_volume", "call_oi", "put_oi"),
+}
 # 欄位標題與 v6.1 匯出的 CSV 相同
 VOL_HEADER = ["時間", "契約", "區塊", "價平", "Call波動", "Put波動", "C-P波動", "價平Call波動", "價平Put波動",
               "開盤Call波動", "開盤Put波動", "Call進退強弱", "Put進退強弱", "進退差", "Call有效檔數", "Put有效檔數"]
@@ -50,6 +61,12 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")  # 之後 API 讀取時不擋寫入
         self.db.executescript(SCHEMA)
+        for table, cols in _ADDED_COLUMNS.items():
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            for col in cols:
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} REAL")
+        self.db.commit()
 
     def commit(self):
         self.db.commit()
@@ -77,20 +94,28 @@ class Store:
         self.db.execute("INSERT INTO market VALUES(?,?,?,?)", (now.strftime(TS), spot, futures, target))
 
     def add_option_quotes(self, now, contract, rows):
-        """判斷價平上下檔的原始 Bid/Price/Ask 每秒各一列；rows=(offset, strike, cb, cp, ca, pb, pp, pa)。"""
-        self.db.executemany("INSERT INTO option_quote VALUES(?,?,?,?,?,?,?,?,?,?)", [
+        """判斷價平上下檔的原始報價每秒各一列；
+        rows=(offset, strike, cb, cp, ca, pb, pp, pa, call_volume, put_volume, call_oi, put_oi)，
+        量/OI 欄位在 PCR 開關關閉時為 None。"""
+        self.db.executemany("INSERT INTO option_quote VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
             (now.strftime(TS), contract, *r) for r in rows])
 
     def add_research(self, now, contract, atm, spot, futures, target, r,
-                     fut_volume, fut_bid_size, fut_ask_size, fut_bid_contract, fut_ask_contract, weighted):
-        """每秒一列研究快照：指標（skew/C-P/平衡價）+ 期貨量與委買賣量 + 權值股買賣力道。
-        期貨深度欄位本來就有訂閱、之前沒存；weighted 夜盤無資料時為 None。"""
+                     fut_volume, fut_bid_size, fut_ask_size, fut_bid_contract, fut_ask_contract, weighted,
+                     pcr=None):
+        """每秒一列研究快照：指標（skew/skew_norm/C-P/spread_atm/平衡價/PCR）
+        + 期貨量與委買賣量 + 權值股買賣力道。weighted 夜盤無資料時為 None；
+        pcr 為 {"volume": pc_ratio(...), "oi": pc_ratio(...)}，開關關閉時為 None。"""
         b = r.balance or {}
         buy, sell, diff = (weighted[3], weighted[4], weighted[5]) if weighted else (None, None, None)
-        self.db.execute("INSERT INTO research VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+        vol, oi = (pcr or {}).get("volume") or {}, (pcr or {}).get("oi") or {}
+        self.db.execute("INSERT INTO research VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
             now.strftime(TS), contract, atm, spot, futures, target, r.skew, r.cp_vol,
             b.get("price"), b.get("strike"), fut_volume, fut_bid_size, fut_ask_size,
-            fut_bid_contract, fut_ask_contract, buy, sell, diff))
+            fut_bid_contract, fut_ask_contract, buy, sell, diff,
+            r.spread_atm, abs(r.spread_atm) if r.spread_atm is not None else None, r.skew_norm,
+            vol.get("ratio"), oi.get("ratio"), vol.get("call"), vol.get("put"),
+            oi.get("call"), oi.get("put")))
 
     def add_weighted(self, now, seq, totals):
         self.db.execute("INSERT INTO weighted VALUES(?,?,?,?,?,?,?,?)", (now.strftime(TS), seq, *totals))
@@ -138,3 +163,28 @@ class Store:
                 w.writerow([t.strftime("%Y/%m/%d %H:%M:%S"), *r[1:], *extra])
         os.replace(tmp, path)
         return len(rows)
+
+    def export_research_zip(self, start, end, path):
+        """把 [start, end) 的 research + option_quote 打包成一個 zip（內含
+        research.csv、option_quote.csv，UTF-8 BOM 同 export API），供離線分析。
+        兩表都沒資料就不產生檔案；先寫暫存檔再改名，重複執行覆寫同名檔。
+        回傳 (research 筆數, option_quote 筆數)。"""
+        data = {}
+        for table in ("research", "option_quote"):
+            cols = [r[1] for r in self.db.execute(f"PRAGMA table_info({table})")]
+            rows = self.db.execute(f"SELECT * FROM {table} WHERE ts >= ? AND ts < ? ORDER BY rowid",
+                                   (start.strftime(TS), end.strftime(TS))).fetchall()
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(cols)
+            w.writerows(rows)
+            data[table] = (len(rows), buf.getvalue())
+        if not any(n for n, _ in data.values()):
+            return 0, 0
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        tmp = f"{path}.tmp"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for table, (_, text) in data.items():
+                z.writestr(f"{table}.csv", text.encode("utf-8-sig"))
+        os.replace(tmp, path)
+        return data["research"][0], data["option_quote"][0]

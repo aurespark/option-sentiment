@@ -12,17 +12,23 @@ const label = (o) => (o === 0 ? '價平' : o > 0 ? `+${o}` : `${o}`)
 const hist = ref(null)
 const bal = ref(null)
 const skew = ref(null)
+const spread = ref(null)
+const pinning = ref(null)
 const error = ref('')
 async function load() {
   try {
-    const [a, b, s] = await Promise.all(['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew'].map(async (u) => {
-      const r = await fetch(u)
-      if (!r.ok) throw new Error(`${u} ${r.status}`)
-      return r.json()
-    }))
+    const [a, b, s, sp, pn] = await Promise.all(
+      ['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew',
+       '/api/volatility/spread', '/api/research/pinning'].map(async (u) => {
+        const r = await fetch(u)
+        if (!r.ok) throw new Error(`${u} ${r.status}`)
+        return r.json()
+      }))
     hist.value = a
     bal.value = b
     skew.value = s
+    spread.value = sp
+    pinning.value = pn
     error.value = ''
   } catch (e) {
     error.value = `走勢讀取失敗：${e.message}`
@@ -95,10 +101,11 @@ const skewOption = computed(() => {
     grid: { left: 64, right: 24, top: 48 },
     dataZoom: [{ type: 'inside' }, {}],
     xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
-    yAxis: { type: 'value', scale: true },
+    yAxis: [{ type: 'value', scale: true, name: '點' }, { type: 'value', scale: true, name: 'skew_norm' }],
     series: [
       { name: 'Skew（點）', type: 'line', showSymbol: false, data: col('skew'), color: '#0e7c4a', lineStyle: { width: 2 } },
       { name: 'ΔSkew 15分', type: 'line', showSymbol: false, data: col('dskew15'), color: '#c8102e', lineStyle: { width: 1.5, type: 'dashed' } },
+      { name: 'Skew_norm（÷跨式）', type: 'line', showSymbol: false, yAxisIndex: 1, data: col('skew_norm'), color: '#2f5fb3', lineStyle: { width: 1.5 } },
     ],
   }
 })
@@ -110,6 +117,62 @@ const skewGroups = computed(() => {
   return Object.entries(g).map(([k, v]) => ({ label: label[k], n: v.n,
     h30: `${pct(v.h30.reversal_rate)} / ${pct(v.h30.fut_hit_rate)}（n=${v.h30.n}）`,
     h60: `${pct(v.h60.reversal_rate)} / ${pct(v.h60.fut_hit_rate)}（n=${v.h60.n}）` }))
+})
+const skewNormGroups = computed(() => {
+  const g = skew.value?.stats_norm?.groups
+  if (!g) return []
+  const label = { demand: 'norm 疑需求壓力', info: 'norm 疑資訊', other: 'norm 其他' }
+  const pct = (v) => (v == null ? '--' : `${Math.round(v * 100)}%`)
+  return Object.entries(g).map(([k, v]) => ({ label: label[k], n: v.n,
+    h30: `${pct(v.h30.reversal_rate)} / ${pct(v.h30.fut_hit_rate)}（n=${v.h30.n}）`,
+    h60: `${pct(v.h60.reversal_rate)} / ${pct(v.h60.fut_hit_rate)}（n=${v.h60.n}）` }))
+})
+
+// C−P spread_atm：方向（符號）與波動（|spread| 大小）分開驗，門檻用歷史分位數
+const spreadOption = computed(() => {
+  if (!spread.value?.rows.length) return null
+  const c = spread.value.columns
+  const col = (n) => spread.value.rows.map((r) => r[c.indexOf(n)])
+  return {
+    tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
+    legend: {},
+    grid: { left: 64, right: 24, top: 48 },
+    dataZoom: [{ type: 'inside' }, {}],
+    xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
+    yAxis: { type: 'value', scale: true },
+    series: [
+      { name: 'C−P spread（點）', type: 'line', showSymbol: false, data: col('spread_atm'), color: '#7a4fa0', lineStyle: { width: 2 } },
+      { name: '|spread|', type: 'line', showSymbol: false, data: col('spread_abs'), color: '#c8102e', lineStyle: { width: 1.5, type: 'dashed' } },
+    ],
+  }
+})
+const spreadGroups = computed(() => {
+  const g = spread.value?.stats?.groups
+  if (!g) return []
+  const label = { pos: 'spread > 0（方向）', neg: 'spread < 0（方向）',
+    extreme: '|spread| 前 20%（波動）', middle: '|spread| 中段（波動對照）' }
+  const pct = (v) => (v == null ? '--' : `${Math.round(v * 100)}%`)
+  return Object.entries(g).map(([k, v]) => ({ label: label[k], n: v.n,
+    h30: `${pct(v.h30.fut_hit_rate)} / 區間 ${fmt(v.h30.avg_range, 0)}（n=${v.h30.n}）`,
+    h60: `${pct(v.h60.fut_hit_rate)} / 區間 ${fmt(v.h60.avg_range, 0)}（n=${v.h60.n}）` }))
+})
+
+// Pinning：到期 proxy = 星期×契約（假日順延會錯位）；平衡價到達率加距離分箱對照
+const pinningDist = computed(() => {
+  const d = pinning.value?.stats?.dist
+  if (!d) return []
+  const pct = (v) => (v == null ? '--' : `${Math.round(v * 100)}%`)
+  return [['到期日（proxy）', d.expiry], ['非到期日', d.non_expiry]].map(([label, v]) => ({
+    label, n: v.n, mean: fmt(v.mean, 1), median: fmt(v.median, 1),
+    le5: pct(v.share_le5), le10: pct(v.share_le10) }))
+})
+const pinningBalance = computed(() => {
+  const b = pinning.value?.stats?.balance
+  if (!b) return []
+  const pct = (v) => (v == null ? '--' : `${Math.round(v * 100)}%`)
+  return [['到期日', b.expiry], ['非到期日', b.non_expiry]].flatMap(([label, bins]) =>
+    Object.entries(bins).map(([bin, v]) => ({ label: `${label} 距離 ${bin} 點`, n: v.n,
+      h30: `${pct(v.h30.hit_rate)}（n=${v.h30.n}）`, h60: `${pct(v.h60.hit_rate)}（n=${v.h60.n}）` })))
 })
 </script>
 
@@ -134,13 +197,64 @@ const skewGroups = computed(() => {
         <thead><tr class="table-row"><th class="table-heading" scope="col">ΔSkew 事件分組</th><th class="table-heading table-numeric" scope="col">事件數</th>
           <th class="table-heading table-numeric" scope="col">30分後 反轉 / 期貨命中</th><th class="table-heading table-numeric" scope="col">60分後 反轉 / 期貨命中</th></tr></thead>
         <tbody>
-          <tr v-for="g in skewGroups" :key="g.label" class="table-row">
+          <tr v-for="g in [...skewGroups, ...skewNormGroups]" :key="g.label" class="table-row">
             <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
             <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
           </tr>
         </tbody>
       </table>
     </div>
+    <p class="empty">Skew_norm = Skew ÷ 價平跨式 mid，與點數版並排比較；norm 事件門檻 = 10 點 ÷ 跨式中位數，既有門檻不變。</p>
+  </section>
+
+  <section aria-labelledby="h-spread">
+    <h2 id="h-spread">C−P spread_atm<small>10 秒平均，今天 08:00 起；價平 Call − Put（點）</small></h2>
+    <Chart v-if="spreadOption" :option="spreadOption" label="C−P spread 與絕對值的走勢" />
+    <p v-else class="empty">這段時間沒有紀錄。</p>
+    <div v-if="spreadGroups.length" class="scroll">
+      <table class="table table-compact">
+        <thead><tr class="table-row"><th class="table-heading" scope="col">分組（錨點每 15 分）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
+          <th class="table-heading table-numeric" scope="col">30分後 方向命中 / 期貨區間</th><th class="table-heading table-numeric" scope="col">60分後 方向命中 / 期貨區間</th></tr></thead>
+        <tbody>
+          <tr v-for="g in spreadGroups" :key="g.label" class="table-row">
+            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="empty">方向與波動分開驗：符號看方向命中，|spread| 前 20%（歷史分位數門檻）vs 中段看後續區間。</p>
+  </section>
+
+  <section aria-labelledby="h-pinning">
+    <h2 id="h-pinning">到期日 pinning 分層<small>近 14 天、每分鐘一筆；到期 = 星期×契約 proxy</small></h2>
+    <div v-if="pinningDist.length" class="scroll">
+      <table class="table table-compact">
+        <thead><tr class="table-row"><th class="table-heading" scope="col">現貨到最近 50 點履約價距離</th><th class="table-heading table-numeric" scope="col">筆數</th>
+          <th class="table-heading table-numeric" scope="col">平均（點）</th><th class="table-heading table-numeric" scope="col">中位（點）</th>
+          <th class="table-heading table-numeric" scope="col">≤5 點占比</th><th class="table-heading table-numeric" scope="col">≤10 點占比</th></tr></thead>
+        <tbody>
+          <tr v-for="g in pinningDist" :key="g.label" class="table-row">
+            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+            <td class="table-cell table-numeric">{{ g.mean }}</td><td class="table-cell table-numeric">{{ g.median }}</td>
+            <td class="table-cell table-numeric">{{ g.le5 }}</td><td class="table-cell table-numeric">{{ g.le10 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="pinningBalance.length" class="scroll">
+      <table class="table table-compact">
+        <thead><tr class="table-row"><th class="table-heading" scope="col">平衡價到達率（依 |平衡價−期貨| 分箱）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
+          <th class="table-heading table-numeric" scope="col">30分內到達</th><th class="table-heading table-numeric" scope="col">60分內到達</th></tr></thead>
+        <tbody>
+          <tr v-for="g in pinningBalance" :key="g.label" class="table-row">
+            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="empty">假日順延/換約日時 proxy 會錯位，須人工核對；週契約結算區間規則未查證，未寫死時間。</p>
   </section>
 
   <section aria-labelledby="h-hist">

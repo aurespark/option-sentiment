@@ -53,13 +53,31 @@ with tempfile.TemporaryDirectory() as tmp:
     t, atm, price, strike, closest, fut = bal["rows"][0]
     assert (t, atm, strike, fut) == ("2026-12-07 10:00:00", 38900.0, round(price / 50) * 50, 38930.0), bal["rows"][0]
     assert isinstance(s["volatility"][0]["skew"], float) and s["volatility"][1]["skew"] is None  # 只算判斷價平
+    assert isinstance(s["volatility"][0]["spread_atm"], float) and isinstance(s["volatility"][0]["skew_norm"], float)
+    assert s["volatility"][1]["spread_atm"] is None and s["pcr"] == {"enabled": False}  # PCR 預設關
+    # 精簡訂閱：期貨顯示只有台指期近月有量/深度，其餘只有成交價、未訂閱欄位為 None
+    bs = {r["symbol"]: r for r in s["buysell"]}
+    assert bs["FITXN12.TF"]["volume"] == 12345 and bs["FITXN12.TF"]["diff_size"] == 20
+    assert bs["FITX12.TF"]["volume"] is None and bs["FITX12.TF"]["diff_size"] is None
+    assert "name" not in bs["FITXN12.TF"] and "avg_bid" not in bs["FITXN12.TF"]
     sk = c.get("/api/volatility/skew", params=day).json()
-    assert sk["columns"] == ["time", "skew", "dskew15", "futures", "dfut15"] and len(sk["rows"]) == 3, sk
+    assert sk["columns"] == ["time", "skew", "dskew15", "futures", "dfut15", "skew_norm", "dskew_norm15"] and len(sk["rows"]) == 3, sk
     assert sk["rows"][0][1] is not None and sk["rows"][0][2] is None  # 還沒有 15 分鐘前
+    assert sk["rows"][0][5] is not None and set(sk["stats_norm"]["groups"]) == {"demand", "info", "other"}
     assert set(sk["stats"]["groups"]) == {"demand", "info", "other"}
+    sp = c.get("/api/volatility/spread", params=day).json()
+    assert sp["columns"] == ["time", "spread_atm", "spread_abs", "futures"] and len(sp["rows"]) == 3, sp
+    assert sp["rows"][0][2] == abs(sp["rows"][0][1]) and set(sp["stats"]["groups"]) == {"pos", "neg", "extreme", "middle"}
+    pn = c.get("/api/research/pinning", params=day).json()
+    assert pn["rows"] == 1 and pn["stats"]["dist"]["non_expiry"]["n"] == 1, pn  # 週一非到期、每分鐘一筆
+    assert pn["stats"]["dist"]["expiry"]["n"] == 0 and "0-25" in pn["stats"]["balance"]["expiry"]
+    assert c.get("/api/research/pinning", params={"start": "2026-11-01T00:00:00", "end": "2026-12-07T10:00:00"}).status_code == 400
+    pcr = c.get("/api/research/pcr", params=day).json()
+    assert pcr["enabled"] is False and len(pcr["rows"]) == 3 and pcr["rows"][0][1] is None, pcr
     rs = c.get("/api/research/status", params=day).json()
     assert rs["research_rows"] == 30 and rs["option_quote_rows"] == 30 * 11 and rs["skew_rows"] == 30, rs
     assert rs["fut_depth_rows"] == 30 and rs["call_bid_rows"] == 30 * 11, rs
+    assert rs["spread_rows"] == 30 and rs["skew_norm_rows"] == 30 and rs["pc_vol_rows"] == 0, rs
     exp = c.get("/api/research/export", params=day)
     assert exp.status_code == 200 and exp.text.startswith("\ufeffts,contract,atm") and exp.text.count("\n") == 30, exp.text[:80]
     exp2 = c.get("/api/research/export", params={**day, "table": "option_quote"})

@@ -11,6 +11,7 @@ const w = computed(() => props.snap?.weighted ?? {})
 const rows = computed(() => (props.snap?.buysell ?? []).filter((r) => r.session === session(props.snap?.time)))
 const vol = computed(() => props.snap?.volatility ?? [])
 const judge = computed(() => vol.value[0])
+const pcr = computed(() => props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
 const ticker = computed(() => [
   ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
@@ -65,7 +66,14 @@ const ticker = computed(() => [
           <div><dt>C-P 波動</dt><dd :class="signed(judge?.cp_vol).cls">{{ signed(judge?.cp_vol).text }}</dd></div>
           <div><dt>進退差</dt><dd :class="signed(judge?.adv_diff).cls">{{ signed(judge?.adv_diff).text }}</dd></div>
           <div><dt>Skew（下2檔Put−價平Put）</dt><dd :class="signed(judge?.skew).cls">{{ signed(judge?.skew).text }}</dd></div>
+          <div><dt>Skew_norm（Skew÷價平跨式）</dt><dd :class="signed(judge?.skew_norm, 3).cls">{{ signed(judge?.skew_norm, 3).text }}</dd></div>
+          <div><dt>C−P spread（價平Call−Put）</dt><dd :class="signed(judge?.spread_atm).cls">{{ signed(judge?.spread_atm).text }}</dd></div>
         </dl>
+        <dl class="kv">
+          <div><dt>PC ratio 成交量（上下5檔）</dt><dd>{{ pcr.enabled ? fmt(pcr.volume?.ratio, 3) : '未啟用' }}</dd></div>
+          <div><dt>PC ratio 未平倉（上下5檔）</dt><dd>{{ pcr.enabled ? fmt(pcr.oi?.ratio, 3) : '未啟用' }}</dd></div>
+        </dl>
+        <p class="empty">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
         <dl class="kv">
           <div><dt>開盤 Call / Put</dt><dd>{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
           <div><dt>價平 Call / Put</dt><dd>{{ fmt(judge?.atm_call_vol) }} / {{ fmt(judge?.atm_put_vol) }}</dd></div>
@@ -109,19 +117,19 @@ const ticker = computed(() => [
       <h2 id="h-bs">期貨委買賣<small>{{ session(snap?.time) === 'night' ? '夜盤' : '日盤' }}</small></h2>
       <div class="scroll">
         <table class="table table-compact">
-          <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th><th class="table-heading table-numeric" scope="col">均買</th>
-            <th class="table-heading table-numeric" scope="col">均賣</th><th class="table-heading table-numeric" scope="col">委買口差</th><th class="table-heading table-numeric" scope="col">委買筆差</th></tr></thead>
+          <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th>
+            <th class="table-heading table-numeric" scope="col">委買口差</th><th class="table-heading table-numeric" scope="col">委買筆差</th></tr></thead>
           <tbody>
             <tr class="table-row" v-for="r in rows" :key="r.symbol">
-              <th class="table-cell table-primary" scope="row">{{ r.name ?? r.symbol }}</th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
-              <td class="table-cell table-numeric">{{ fmt(r.avg_bid) }}</td><td class="table-cell table-numeric">{{ fmt(r.avg_ask) }}</td>
+              <th class="table-cell table-primary" scope="row">{{ r.symbol }}</th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_contract, 0).cls">{{ signed(r.diff_contract, 0).text }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_size, 0).cls">{{ signed(r.diff_size, 0).text }}</td>
             </tr>
-            <tr class="table-row" v-if="!rows.length"><td colspan="7" class="table-cell empty">還沒收到期貨報價。</td></tr>
+            <tr class="table-row" v-if="!rows.length"><td colspan="5" class="table-cell empty">還沒收到期貨報價。</td></tr>
           </tbody>
         </table>
       </div>
+      <p class="empty">精簡訂閱：只有台指期近月（FITXN 近月）訂閱成交量與委買賣深度，其餘期貨只訂成交價，-- 為未訂閱。</p>
     </section>
 
     <section aria-labelledby="h-w">

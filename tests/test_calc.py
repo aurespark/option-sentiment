@@ -3,10 +3,11 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from calc.aggregate import agg_10s, macd_1m, skew_events, skew_series
+from calc.aggregate import agg_10s, is_expiry_proxy, macd_1m, pinning_stats, skew_events, skew_series, spread_stats
 from calc.atm import is_friday_contract, option_symbol, parse_weight, should_use_spot, strike_ladder, target_price
 from calc.common import parse_number, round_to_strike
-from calc.volatility import VolResult, apply_opening, balance, calc_block, call_vol, put_vol, skew
+from calc.volatility import (VolResult, apply_opening, balance, calc_block, call_vol, pc_ratio, put_vol,
+                             skew, skew_norm, spread_atm)
 from calc.weighted import stock_flow, totals
 
 FIX = Path(__file__).parent / "fixtures"
@@ -140,6 +141,44 @@ assert st["groups"]["info"]["h30"] == {"n": 1, "reversal_rate": 0.0, "fut_hit_ra
 # 小變化不算事件；缺資料不爆
 assert skew_events([(t0 + timedelta(minutes=i), -30.0 + (i % 3), None) for i in range(181)])["groups"]["demand"]["n"] == 0
 assert skew_events([])["groups"]["other"]["h60"]["reversal_rate"] is None
+
+# C−P spread_atm / skew_norm：用上面 live 數字，價平 Call 1210 − Put 1180 = +30；
+# skew_norm = -30 / (1210+1180)；缺值或跨式 <= 0 回 None（分母不可跨零）
+assert spread_atm(live) == 30
+assert close(skew_norm(live), -30 / 2390)
+assert spread_atm(vr(100, [(100, None, 30)])) is None and spread_atm(VolResult("x")) is None
+assert skew_norm(vr(100, [(0, 30, 5), (50, 30, 5), (100, 0, 0)])) is None  # 跨式 = 0
+assert skew_norm(vr(100, [(100, 30, 30)])) is None  # 缺 -2 檔，skew 本身算不出來
+
+# PC ratio：只計有值的檔；Call 合計 0 或任一邊全缺回 None
+assert pc_ratio([100, 50, None], [200, 100]) == {"ratio": 2.0, "call": 150, "put": 300, "n_call": 2, "n_put": 2}
+assert pc_ratio([0, 0], [10])["ratio"] is None and pc_ratio([], [10])["ratio"] is None
+assert pc_ratio([10], [0])["ratio"] == 0.0
+
+# spread 驗證：spread 恆正、期貨持續上漲 → 方向命中 100%；|spread| 門檻用分位數
+t0 = at(MON, 9)
+rows = [(t0 + timedelta(minutes=15 * i), float(i % 10 + 1), 39000.0 + 15 * i) for i in range(40)]
+st = spread_stats(rows)
+assert st["threshold"] == 9.0 and st["groups"]["pos"]["n"] == 40 and st["groups"]["neg"]["n"] == 0
+assert st["groups"]["extreme"]["n"] == 8 and st["groups"]["middle"]["n"] == 12
+assert st["groups"]["pos"]["h30"]["fut_hit_rate"] == 1.0 and st["groups"]["extreme"]["h30"]["avg_range"] > 0
+assert spread_stats([]) == {"threshold": None, "groups": {}}
+assert spread_stats([(t0, None, 39000.0)])["threshold"] is None
+
+# pinning：到期 proxy 星期×契約；到期日現貨貼履約價（dist 小）、非到期日 dist 大
+assert is_expiry_proxy("週三", WED) and not is_expiry_proxy("週三", THU)
+assert is_expiry_proxy("週五", FRI) and not is_expiry_proxy("週五", WED)
+rows = []
+for day, contract, spot in [(WED, "週三", 39002.0), (THU, "週三", 39024.0)]:
+    for i in range(121):  # 09:00 起每分鐘，期貨固定 39000、平衡價 39010（距離 10 點箱）
+        rows.append((at(day, 9) + timedelta(minutes=i), contract, spot, 39000.0 + (10 if i >= 30 else 0), 39010.0))
+pn = pinning_stats(rows)
+assert pn["dist"]["expiry"]["mean"] == 2.0 and pn["dist"]["expiry"]["share_le5"] == 1.0
+assert pn["dist"]["non_expiry"]["mean"] == 24.0 and pn["dist"]["non_expiry"]["share_le10"] == 0.0
+assert pn["balance"]["expiry"]["0-25"]["h30"]["hit_rate"] == 1.0  # 30 分內期貨碰到平衡價
+assert pn["balance"]["expiry"]["100+"]["n"] == 0 and pn["balance"]["expiry"]["100+"]["h30"]["hit_rate"] is None
+# 夜盤現貨是舊值，不計入距離分布
+assert pinning_stats([(at(WED, 20), "週三", 39000.0, 39000.0, 39000.0)])["dist"]["expiry"]["n"] == 0
 
 # 1-11、1-12 開盤基準：同一日曆日只鎖一次
 def block(c, p):

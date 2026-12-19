@@ -1,7 +1,8 @@
 """圖表用彙整（對應 modDraw）。輸入依時間排序；時間相同區間的連續紀錄合成一筆。"""
 from bisect import bisect_left
-from datetime import timedelta
+from datetime import time, timedelta
 from itertools import groupby
+from statistics import median
 
 from .common import parse_number
 
@@ -110,4 +111,133 @@ def skew_events(rows, thresh=10.0, flat=20.0):
                 "fut_hit_rate": sum(x > 0 for _, x in ev) / len(ev) if ev else None,
                 "fut_avg_pts": sum(x for _, x in ev) / len(ev) if ev else None,
             }
+    return out
+
+
+# ---- C−P spread / pinning 驗證（Bali & Hovakimian 2009；Chen 等 2014；Ni 等 2005）----
+
+
+def _pct(values, q):
+    """歷史分位數（最近名次法）；values 非空。門檻用分位數、不寫死點數。"""
+    v = sorted(values)
+    return v[min(len(v) - 1, max(0, int(q * len(v))))]
+
+
+def _anchors(rows, minutes=15):
+    """每隔至少 minutes 分鐘取一個錨點，避免重疊窗把同一波行情重複計很多次。"""
+    out, next_ok = [], None
+    for r in rows:
+        if next_ok is None or r[0] >= next_ok:
+            out.append(r)
+            next_ok = r[0] + timedelta(minutes=minutes)
+    return out
+
+
+def _forward(times, rows, t, minutes, fut_i):
+    """(t, t+minutes] 內的期貨列；rows 依時間排序、fut_i 是期貨欄位位置。"""
+    lo, hi = bisect_left(times, t + timedelta(seconds=1)), bisect_left(times, t + timedelta(minutes=minutes, seconds=1))
+    return [r[fut_i] for r in rows[lo:hi] if r[fut_i] is not None]
+
+
+def spread_stats(rows):
+    """C−P spread_atm 分開驗方向與波動。rows：[(時間, spread_atm, 期貨)] 依時間排序。
+
+    方向（Bali & Hovakimian 2009）：spread>0 / <0 兩組，30/60 分後期貨依
+    spread 符號方向的命中率與平均點數。波動（Chen 等 2014 臺指）：|spread|
+    前 20%（門檻 = 本區間 |spread| 的 80 分位數，不寫死）vs 中段（40–60
+    分位），比後續 30/60 分期貨實現區間（高−低）與 |移動|。
+    錨點每 15 分鐘一個；門檻是同區間內算的（in-sample），樣本累積後再校準，
+    不要拿來下單。"""
+    times = [r[0] for r in rows]
+    vals = [abs(r[1]) for r in rows if r[1] is not None]
+    if not vals:
+        return {"threshold": None, "groups": {}}
+    hi, lo40, hi60 = _pct(vals, 0.8), _pct(vals, 0.4), _pct(vals, 0.6)
+    groups = {"pos": [], "neg": [], "extreme": [], "middle": []}
+    for t, s, f in _anchors(rows):
+        if s is None or f is None or s == 0:
+            continue
+        groups["pos" if s > 0 else "neg"].append((t, s, f))
+        if abs(s) >= hi:
+            groups["extreme"].append((t, s, f))
+        elif lo40 <= abs(s) <= hi60:
+            groups["middle"].append((t, s, f))
+    out = {"threshold": hi, "groups": {}}
+    for name, evs in groups.items():
+        g = {"n": len(evs)}
+        for h in (30, 60):
+            signed, ranges = [], []
+            for t, s, f in evs:
+                later = _nearest(times, rows, t + timedelta(minutes=h))
+                if later and later[2] is not None:
+                    signed.append((later[2] - f) * (1 if s > 0 else -1))
+                futs = _forward(times, rows, t, h, 2)
+                if futs:
+                    ranges.append(max(futs) - min(futs))
+            g[f"h{h}"] = {
+                "n": len(signed),
+                "fut_hit_rate": sum(x > 0 for x in signed) / len(signed) if signed else None,
+                "fut_avg_pts": sum(signed) / len(signed) if signed else None,
+                "avg_range": sum(ranges) / len(ranges) if ranges else None,
+            }
+        out["groups"][name] = g
+    return out
+
+
+def is_expiry_proxy(contract, t):
+    """到期日 proxy：週三契約×星期三、週五契約×星期五。
+
+    # shortcut: research 只存契約文字、沒存到期日，假日順延/換約日這個 proxy
+    # 會錯位，須人工核對；週契約結算價決定區間規則未查證前不寫死時間，
+    # 所以只分到期日 vs 非到期日、不分結算區間前後。"""
+    return (contract == "週三" and t.weekday() == 2) or (contract == "週五" and t.weekday() == 4)
+
+
+def pinning_stats(rows, step=50):
+    """到期日 pinning 分層驗證。rows：[(時間, 契約, 現貨, 期貨, 平衡價)] 依時間排序。
+
+    (a) pinning proxy：dist = 現貨到最近 step 點履約價距離（0–step/2），
+    只看現貨交易時段 09:00–13:45（夜盤現貨是舊值），比到期 vs 非到期日的
+    平均/中位距離與 dist<=5、<=10 的占比（群聚在履約價 → 距離偏小）。
+    (b) 平衡價到達率：錨點每 15 分鐘一個，30/60 分內期貨區間有碰到平衡價
+    算到達；分到期/非到期，並以 |平衡價−期貨| 距離分箱對照（平衡價由
+    買賣權平價機械地貼近期貨，距離近本來就容易到達，不分箱會高估）。
+    未在臺指週契約驗證前不當方向訊號。"""
+    dist = {"expiry": [], "non_expiry": []}
+    for t, contract, spot, _fut, _bal in rows:
+        if spot is None or spot <= 0 or not (time(9) <= t.time() <= time(13, 45)):
+            continue
+        d = abs(spot - round(spot / step) * step)
+        dist["expiry" if is_expiry_proxy(contract, t) else "non_expiry"].append(d)
+    out = {"step": step, "dist": {}, "balance": {}}
+    for name, ds in dist.items():
+        out["dist"][name] = {
+            "n": len(ds),
+            "mean": sum(ds) / len(ds) if ds else None,
+            "median": median(ds) if ds else None,
+            "share_le5": sum(d <= 5 for d in ds) / len(ds) if ds else None,
+            "share_le10": sum(d <= 10 for d in ds) / len(ds) if ds else None,
+        }
+    times = [r[0] for r in rows]
+    bins = ((0, 25), (25, 50), (50, 100), (100, None))
+    for name in ("expiry", "non_expiry"):
+        out["balance"][name] = {}
+        for lo, hi in bins:
+            label = f"{lo}-{hi}" if hi else f"{lo}+"
+            cell = {"n": 0}
+            hits = {30: [], 60: []}
+            for t, contract, _spot, fut, bal in _anchors(rows):
+                if (name == "expiry") != is_expiry_proxy(contract, t) or fut is None or bal is None:
+                    continue
+                if not (lo <= abs(bal - fut) and (hi is None or abs(bal - fut) < hi)):
+                    continue
+                cell["n"] += 1
+                for h in (30, 60):
+                    futs = _forward(times, rows, t, h, 3)
+                    if futs:
+                        hits[h].append(min(futs) <= bal <= max(futs))
+            for h in (30, 60):
+                cell[f"h{h}"] = {"n": len(hits[h]),
+                                  "hit_rate": sum(hits[h]) / len(hits[h]) if hits[h] else None}
+            out["balance"][name][label] = cell
     return out

@@ -16,6 +16,7 @@ import time
 from dataclasses import asdict
 from itertools import groupby
 from datetime import datetime, timedelta
+from statistics import median
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -25,7 +26,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from calc.aggregate import agg_10s, macd_1m, skew_events, skew_series
+from calc.aggregate import agg_10s, macd_1m, pinning_stats, skew_events, skew_series, spread_stats
 from calc.atm import parse_weight
 from calc.common import parse_number
 from calc.volatility import VolResult, balance
@@ -95,9 +96,10 @@ def editable(cfg):
 
 
 # ---- 即時快照 ----
-FUT_FIELDS = {"name": "Name", "price": "Price", "volume": "TotalVolume", "bid_contract": "NWTotalBidContract",
-              "bid_size": "NWTotalBidSize", "ask_contract": "NWTotalAskContract", "ask_size": "NWTotalAskSize",
-              "avg_bid": "NWTotalEachBidSize", "avg_ask": "NWTotalEachAskSize"}
+# 精簡訂閱後只有台指期近月（FITXN近月）有量與深度，其餘期貨只有 Price，
+# 沒訂閱的欄位回 None（前端顯示 --），不是資料壞掉。
+FUT_FIELDS = {"price": "Price", "volume": "TotalVolume", "bid_contract": "NWTotalBidContract",
+              "bid_size": "NWTotalBidSize", "ask_contract": "NWTotalAskContract", "ask_size": "NWTotalAskSize"}
 
 
 def snapshot(cfg, src):
@@ -113,7 +115,7 @@ def snapshot(cfg, src):
             for root in FUT_ROOTS:
                 sym = f"{root}{n}{m}.TF"
                 r = {"symbol": sym, "session": "night" if n else "day"}
-                r.update({k: q.get(f"{sym}-{f}") if k == "name" else parse_number(q.get(f"{sym}-{f}")) for k, f in FUT_FIELDS.items()})
+                r.update({k: parse_number(q.get(f"{sym}-{f}")) for k, f in FUT_FIELDS.items()})
                 d = lambda a, b: None if r[a] is None or r[b] is None else r[a] - r[b]
                 r["diff_contract"], r["diff_size"] = d("bid_contract", "ask_contract"), d("bid_size", "ask_size")
                 buysell.append(r)
@@ -134,6 +136,7 @@ def snapshot(cfg, src):
                    "otc": parse_number(q.get("TPFI.TW-Price"))},
         "atm": latest.get("atm"),
         "volatility": [asdict(r) for r in vol] if vol else None,
+        "pcr": latest.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
         "weighted": dict(zip(("total_vol", "instant_vol", "amount", "buy", "sell", "diff"), w)) if w else None,
         "options": options,
         "buysell": buysell,
@@ -227,33 +230,100 @@ def create_app(cfg, src):
     def get_skew(start: Start = None, end: End = None):
         """下檔偏斜（點數版，見 calc.volatility.skew）：每 10 秒 skew 與 15 分鐘變化，附期貨對照，
         以及本區間 Δskew 事件分組統計（需求壓力疑似 vs 資訊疑似，見 calc.aggregate.skew_events）。
-        預設從今天 08:00 起，統計才有足夠的 30/60 分鐘後續資料。"""
+        另並排基準校正版 skew_norm = skew / 價平跨式 mid（見 calc.volatility.skew_norm），
+        其事件門檻 = 現行 10 點門檻除以本區間跨式中位數，兩版事件數可直接對照；
+        既有點數版門檻不變。預設從今天 08:00 起，統計才有足夠的 30/60 分鐘後續資料。"""
         s, e = time_range(start, end, from_0800)
         # shortcut: 同 balance 端點，10 秒內價平換檔時該桶混到新舊履約價；只影響換檔那一桶
-        rows = query("SELECT substr(ts, 1, 18) || '0', offset, AVG(put_vol) FROM vol_strike "
+        rows = query("SELECT substr(ts, 1, 18) || '0', offset, AVG(call_vol), AVG(put_vol) FROM vol_strike "
                      "WHERE ts >= ? AND ts < ? AND offset IN (-2, 0) GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
         fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
         by_t = {}
-        for t, offset, put in rows:
-            by_t.setdefault(t, {})[offset] = put
-        series = []
+        for t, offset, call, put in rows:
+            by_t.setdefault(t, {})[offset] = (call, put)
+        series, norm_series, straddles = [], [], []
         for t in sorted(by_t):
             p = by_t[t]
-            sk = p[-2] - p[0] if p.get(-2) is not None and p.get(0) is not None else None
-            series.append((datetime.strptime(t, TS), sk, fut.get(t)))
-        out = [[t.strftime(TS), sk, ds, f, df] for t, sk, ds, f, df in skew_series(series)]
-        return {"columns": ["time", "skew", "dskew15", "futures", "dfut15"], "rows": out,
-                "stats": skew_events(series)}
+            put_m2 = p.get(-2, (None, None))[1]
+            call0, put0 = p.get(0, (None, None))
+            sk = put_m2 - put0 if put_m2 is not None and put0 is not None else None
+            straddle = call0 + put0 if call0 is not None and put0 is not None else None
+            if straddle and straddle > 0:
+                straddles.append(straddle)
+            norm = sk / straddle if sk is not None and straddle and straddle > 0 else None
+            ts = datetime.strptime(t, TS)
+            series.append((ts, sk, fut.get(t)))
+            norm_series.append((ts, norm, fut.get(t)))
+        dnorm = {t: ds for t, _s, ds, _f, _df in skew_series(norm_series)}
+        out = [[t.strftime(TS), sk, ds, f, df, norm, dnorm.get(t)]
+               for (t, sk, ds, f, df), (_t, norm, _f) in zip(skew_series(series), norm_series)]
+        stats_norm = None
+        if straddles:
+            stats_norm = skew_events(norm_series, thresh=10.0 / median(straddles))
+        return {"columns": ["time", "skew", "dskew15", "futures", "dfut15", "skew_norm", "dskew_norm15"],
+                "rows": out, "stats": skew_events(series), "stats_norm": stats_norm}
+
+    @app.get("/api/volatility/spread")
+    def get_spread(start: Start = None, end: End = None):
+        """C−P 波動差 spread_atm = 價平 call_vol − put_vol（點，見 calc.volatility.spread_atm）：
+        每 10 秒走勢與 |spread|，附期貨對照，以及分方向/波動兩件事的驗證統計
+        （見 calc.aggregate.spread_stats，門檻用本區間歷史分位數）。舊 vol_strike 可重算。
+        預設從今天 08:00 起。"""
+        s, e = time_range(start, end, from_0800)
+        rows = query("SELECT substr(ts, 1, 18) || '0', AVG(call_vol), AVG(put_vol) FROM vol_strike "
+                     "WHERE ts >= ? AND ts < ? AND offset = 0 GROUP BY 1 ORDER BY 1", (s, e))
+        fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
+        series = [(datetime.strptime(t, TS),
+                   call - put if call is not None and put is not None else None, fut.get(t))
+                  for t, call, put in rows]
+        out = [[t.strftime(TS), sp, abs(sp) if sp is not None else None, f] for t, sp, f in series]
+        return {"columns": ["time", "spread_atm", "spread_abs", "futures"], "rows": out,
+                "stats": spread_stats(series)}
+
+    @app.get("/api/research/pinning")
+    def get_pinning(start: Start = None, end: End = None):
+        """到期日 pinning 分層驗證（見 calc.aggregate.pinning_stats）：現貨到最近
+        50 點履約價距離、平衡價 30/60 分到達率，分到期/非到期日（星期×契約 proxy，
+        假日順延會錯位、結算區間未寫死）並加距離分箱。預設近 14 天、最長 31 天，
+        每分鐘取最後一筆研究快照，避免把整月每秒資料撈出來。"""
+        end = end or datetime.now()
+        start = start or end - timedelta(days=14)
+        if start >= end:
+            raise HTTPException(400, "start 要早於 end")
+        if end - start > timedelta(days=31):
+            raise HTTPException(400, "查詢區間最長 31 天")
+        rows = query("SELECT ts, contract, spot, futures, balance_price FROM research "
+                     "WHERE ts >= ? AND ts < ? AND rowid IN (SELECT MAX(rowid) FROM research "
+                     "WHERE ts >= ? AND ts < ? GROUP BY substr(ts, 1, 16), contract) ORDER BY rowid",
+                     (start.strftime(TS), end.strftime(TS), start.strftime(TS), end.strftime(TS)))
+        series = [(datetime.strptime(t, TS), contract, spot, fut, bal) for t, contract, spot, fut, bal in rows]
+        return {"start": start.strftime(TS), "end": end.strftime(TS), "rows": len(series),
+                "stats": pinning_stats(series, cfg["options"]["step"])}
+
+    @app.get("/api/research/pcr")
+    def get_pcr(start: Start = None, end: End = None):
+        """PC ratio 走勢（價平上下檔 Put/Call 成交量比與未平倉比，每 10 秒平均）。
+        無身分拆分的總量 PCR 只當情緒對照、不當方向訊號；config [research]
+        pcr_enabled 關閉（預設）時沒有資料，enabled 回 false。預設從今天 08:00 起。"""
+        s, e = time_range(start, end, from_0800)
+        rows = query("SELECT substr(ts, 1, 18) || '0', AVG(pc_vol_ratio), AVG(pc_oi_ratio), "
+                     "AVG(call_volume), AVG(put_volume), AVG(call_oi), AVG(put_oi) "
+                     "FROM research WHERE ts >= ? AND ts < ? GROUP BY 1 ORDER BY 1", (s, e))
+        return {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False)),
+                "columns": ["time", "pc_vol_ratio", "pc_oi_ratio", "call_volume", "put_volume", "call_oi", "put_oi"],
+                "rows": rows}
 
     @app.get("/api/research/status")
     def get_research_status(start: Start = None, end: End = None):
         """研究資料收集狀況：筆數、時間範圍、skew/期貨深度欄位完整率，確認資料夠不夠做驗證。"""
         s, e = time_range(start, end, from_0800)
-        r = query("SELECT COUNT(*), MIN(ts), MAX(ts), COUNT(skew), COUNT(fut_bid_size), COUNT(weighted_diff) "
+        r = query("SELECT COUNT(*), MIN(ts), MAX(ts), COUNT(skew), COUNT(fut_bid_size), COUNT(weighted_diff), "
+                  "COUNT(spread_atm), COUNT(skew_norm), COUNT(pc_vol_ratio), COUNT(pc_oi_ratio) "
                   "FROM research WHERE ts >= ? AND ts < ?", (s, e))[0]
         q = query("SELECT COUNT(*), COUNT(call_bid), COUNT(put_bid) FROM option_quote WHERE ts >= ? AND ts < ?", (s, e))[0]
         return {"start": s, "end": e, "research_rows": r[0], "first": r[1], "last": r[2],
                 "skew_rows": r[3], "fut_depth_rows": r[4], "weighted_rows": r[5],
+                "spread_rows": r[6], "skew_norm_rows": r[7], "pc_vol_rows": r[8], "pc_oi_rows": r[9],
                 "option_quote_rows": q[0], "call_bid_rows": q[1], "put_bid_rows": q[2]}
 
     @app.get("/api/research/export")
