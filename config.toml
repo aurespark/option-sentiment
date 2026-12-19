@@ -5,6 +5,9 @@
 service = "XQCTS"   # 中信版 XQ；v6.1 原本是 XQFAP
 topic = "Quote"
 
+[xq]
+exe = 'C:/CTS_PLUS/daqCTS.exe'   # start.bat 自動開啟並登入用（xq_start.py）；帳密在環境變數 CTS_USER / CTS_PWD
+
 [futures]
 near = "12"         # Config!B5 近月
 far = "01"          # Config!B6 遠月

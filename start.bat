@@ -29,6 +29,8 @@ if errorlevel 1 goto :fail
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto :fail
 :venv_ok
+rem Packages added after the venv was created (e.g. pywinauto for XQ auto-login).
+".venv\Scripts\python.exe" -c "import pywinauto" 2>nul || ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 
 rem Build the web UI on first run, and again when the frontend sources
 rem are newer than the last build (e.g. after git pull).
@@ -53,7 +55,16 @@ goto :fail
 :web_ok
 
 echo.
-echo Make sure XQ is open and logged in first.
+rem Open and log in to XQ if needed, then wait until DDE returns a quote.
+".venv\Scripts\python.exe" xq_start.py
+if not errorlevel 1 goto :xq_ok
+echo.
+echo XQ / DDE is not ready (see the message above).
+echo Close this window to stop, or press any key to start anyway.
+pause
+:xq_ok
+
+echo.
 echo Starting %URL% - the browser opens once the server is ready.
 echo Stop with Ctrl+C here, or the stop button on the Settings page.
 echo Do NOT force-close this window or kill python.exe: XQ may keep
