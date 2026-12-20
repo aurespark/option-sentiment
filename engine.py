@@ -23,7 +23,7 @@ FUT_DEPTH_FIELDS = ("TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
                     "NWTotalAskContract", "NWTotalAskSize")
 STOCK_FIELDS = ("Bid", "Ask", "Price", "TotalVolume", "Volume")
 OPT_FIELDS = ("Bid", "Price", "Ask")  # Price 是研究原始資料，保留
-PCR_FIELDS = ("TotalVolume", "OpenInterest")  # PCR 用；XQ 欄位未實機驗證，config 開關後、預設關
+PCR_FIELDS = ("TotalVolume", "OI")  # PCR 用；欄位名查 XQ 官方 DDE 文件（未平倉=OI 不是 OpenInterest），中信版未實機驗證，config 開關後、預設關
 BLOCKS = ("判斷價平", "自定價平")
 
 # (時間, 任務)；13:45 停止波動時記錄現貨收盤（VBA SaveDaySpotClose）
@@ -159,11 +159,11 @@ class Engine:
             ks = self.blocks[BLOCKS[0]]
             pcr = {"volume": pc_ratio([parse_number(self.q.get(self.sym("C", k, "TotalVolume"))) for k in ks],
                                       [parse_number(self.q.get(self.sym("P", k, "TotalVolume"))) for k in ks]),
-                   "oi": pc_ratio([parse_number(self.q.get(self.sym("C", k, "OpenInterest"))) for k in ks],
-                                  [parse_number(self.q.get(self.sym("P", k, "OpenInterest"))) for k in ks])}
+                   "oi": pc_ratio([parse_number(self.q.get(self.sym("C", k, "OI"))) for k in ks],
+                                  [parse_number(self.q.get(self.sym("P", k, "OI"))) for k in ks])}
         if self.cfg.get("research", {}).get("enabled", True):
             # 研究用原始資料：選擇權 Bid/Price/Ask + 每秒研究快照；PCR 開關開時
-            # 另存各檔 TotalVolume/OpenInterest。量約 option_quote 11 列/秒。
+            # 另存各檔 TotalVolume/OI。量約 option_quote 11 列/秒。
             half = o["levels"] // 2
             raw = []
             for i, k in enumerate(self.blocks[BLOCKS[0]]):

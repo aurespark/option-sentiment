@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "FITX12.TF-Price" in items and "FITX12.TF-TotalVolume" not in items
     assert "FICDFN01.TF-Price" in items and not any("-Name" in i or "Each" in i for i in items)
     assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
-    assert not any("OpenInterest" in i for i in items)  # PCR 預設關，不訂量/OI
+    assert not any("OI" in i for i in items)  # PCR 預設關，不訂量/OI
     cfg2 = copy.deepcopy(e.cfg)
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
@@ -190,12 +190,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
     assert e.latest["pcr"] == {"enabled": False}
 
-    # PCR 開關開：多訂 44 個 item（判斷價平 11 檔×Call/Put×TotalVolume/OpenInterest），
+    # PCR 開關開：多訂 44 個 item（判斷價平 11 檔×Call/Put×TotalVolume/OI），
     # 計算/儲存正確；自定區塊不訂量/OI
     q = fake_quotes(38880)
     for k in range(38650, 39151, 50):
         q[f"TX4N12C{k}.TF-TotalVolume"], q[f"TX4N12P{k}.TF-TotalVolume"] = "100", "200"
-        q[f"TX4N12C{k}.TF-OpenInterest"], q[f"TX4N12P{k}.TF-OpenInterest"] = "1000", "1500"
+        q[f"TX4N12C{k}.TF-OI"], q[f"TX4N12P{k}.TF-OI"] = "1000", "1500"
     cfg3 = copy.deepcopy(CFG)
     cfg3["research"]["pcr_enabled"] = True
     cfg3["paths"] = {"db": ":memory:", "csv_dir": str(Path(tmp) / "csv")}

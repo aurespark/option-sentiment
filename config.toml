@@ -37,9 +37,9 @@ pm = ["10:90", "30:70", "50:50", "90:10", "10:90"]
 
 [research]
 enabled = true      # 每秒存研究用原始資料（option_quote 原始 Bid/Price/Ask + research 快照），驗證 skew/平衡價用；不新增 DDE 訂閱
-# PC ratio（價平上下檔 Put/Call 成交量與未平倉比）：XQ 的 TotalVolume/OpenInterest
+# PC ratio（價平上下檔 Put/Call 成交量與未平倉比）：XQ 的 TotalVolume/OI
 # 欄位尚未實機驗證，預設關閉。開啟前先在盤中用 dde_poc --request 驗欄位有值，例如：
-#   python dde_poc.py --request TX4N12C38900.TF-TotalVolume TX4N12P38900.TF-TotalVolume TX4N12C38900.TF-OpenInterest TX4N12P38900.TF-OpenInterest
+#   python dde_poc.py --request TX4N12C38900.TF-TotalVolume TX4N12P38900.TF-TotalVolume TX4N12C38900.TF-OI TX4N12P38900.TF-OI
 # （代號換成當期契約與價平履約價）確認四個都有數字、不是 None/--，再改 true 並重啟。
 # 開啟後多訂閱 44 個 item（11 檔×Call/Put×2 欄位）；無身分拆分的總量 PCR 只當情緒對照。
 pcr_enabled = false
