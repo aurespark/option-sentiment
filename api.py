@@ -100,6 +100,9 @@ def editable(cfg):
 # 沒訂閱的欄位回 None（前端顯示 --），不是資料壞掉。
 FUT_FIELDS = {"price": "Price", "volume": "TotalVolume", "bid_contract": "NWTotalBidContract",
               "bid_size": "NWTotalBidSize", "ask_contract": "NWTotalAskContract", "ask_size": "NWTotalAskSize"}
+# 商品名稱寫死對照，不訂閱 Name 欄位（精簡訂閱省下的就是這類不變欄位）
+FUT_NAMES = {"FITX": "台指期貨", "FIMTX": "小型台指", "FITM": "微型台指", "FITE": "電子期貨",
+             "FITF": "金融期貨", "FICDF": "台積電期貨", "FIQFF": "小型台積電期"}
 
 
 def snapshot(cfg, src):
@@ -114,7 +117,7 @@ def snapshot(cfg, src):
         for m in (near, far):
             for root in FUT_ROOTS:
                 sym = f"{root}{n}{m}.TF"
-                r = {"symbol": sym, "session": "night" if n else "day"}
+                r = {"symbol": sym, "name": f"{FUT_NAMES.get(root, root)} {int(m)}月", "session": "night" if n else "day"}
                 r.update({k: parse_number(q.get(f"{sym}-{f}")) for k, f in FUT_FIELDS.items()})
                 d = lambda a, b: None if r[a] is None or r[b] is None else r[a] - r[b]
                 r["diff_contract"], r["diff_size"] = d("bid_contract", "ask_contract"), d("bid_size", "ask_size")

@@ -121,7 +121,7 @@ const ticker = computed(() => [
             <th class="table-heading table-numeric" scope="col">委買口差</th><th class="table-heading table-numeric" scope="col">委買筆差</th></tr></thead>
           <tbody>
             <tr class="table-row" v-for="r in rows" :key="r.symbol">
-              <th class="table-cell table-primary" scope="row">{{ r.symbol }}</th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
+              <th class="table-cell table-primary" scope="row">{{ r.name }}<small> {{ r.symbol }}</small></th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_contract, 0).cls">{{ signed(r.diff_contract, 0).text }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_size, 0).cls">{{ signed(r.diff_size, 0).text }}</td>
             </tr>
