@@ -138,6 +138,8 @@ def snapshot(cfg, src):
                    "tsmc": parse_number(q.get("2330.TW-Price")), "tsmc_futures": parse_number(q.get(f"FICDFN{near}.TF-Price")),
                    "otc": parse_number(q.get("TPFI.TW-Price"))},
         "atm": latest.get("atm"),
+        "contracts": {"contract": cfg["options"]["contract"], "wed": cfg["options"]["wed"],
+                      "fri": cfg["options"]["fri"], "auto": False},
         "volatility": [asdict(r) for r in vol] if vol else None,
         "pcr": latest.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
         "weighted": dict(zip(("total_vol", "instant_vol", "amount", "buy", "sell", "diff"), w)) if w else None,
