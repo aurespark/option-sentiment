@@ -46,7 +46,7 @@ const ticker = computed(() => [
     <template v-if="model?.status === 'ok'">
       <p><b>{{ model.regime }}</b>　下跌 {{ model.probabilities[0] }}／盤整 {{ model.probabilities[1] }}／上漲 {{ model.probabilities[2] }}</p>
       <p>LCS：<span v-for="h in [1,3,5,10]" :key="h">{{ h }}分 {{ dirText[model.lcs[h].direction] }}（信心 {{ model.lcs[h].confidence }}）　</span></p>
-      <p class="empty">模型 {{ model.model_version }}，訓練至 {{ model.trained_until }}，OOS 命中率 {{ model.oos_accuracy }}；Emo 為單契約 spread 代替版，影子模式僅供決策參考。</p>
+      <p class="empty">模型 {{ model.model_version }}，訓練至 {{ model.trained_until }}，{{ model.oos_accuracy != null ? `OOS 命中率 ${model.oos_accuracy}；` : '命中率待無前視驗證；' }}Emo 為單契約 spread 代替版，影子模式僅供決策參考。</p>
     </template>
     <p v-else class="empty">{{ model?.note ?? '模型載入中…' }}</p>
   </section>
