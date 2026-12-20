@@ -28,7 +28,7 @@ const legName = computed(() => {
 const bal = computed(() => judge.value?.balance)
 // 右下卡片一次只開一組，整頁才放得進一個畫面
 const PANELS = { detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
-const panel = ref('detail')
+const panel = ref('futures')
 // 兩組區塊轉成直的（列 = 指標、欄 = 區塊），塞得進側欄
 const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put 波動', 'put_vol'], ['C-P 波動', 'cp_vol', 1],
   ['價平 Call', 'atm_call_vol'], ['價平 Put', 'atm_put_vol'], ['開盤 Call', 'open_call_vol'], ['開盤 Put', 'open_put_vol'],
