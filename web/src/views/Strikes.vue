@@ -39,6 +39,11 @@ const timer = setInterval(load, 10000)
 onBeforeUnmount(() => clearInterval(timer))
 
 const side = ref('call_vol')
+// 右下切換的走勢/研究區塊
+const VIEWS = { hist: '各檔波動', skew: 'Skew', spread: 'C−P spread', pinning: 'Pinning' }
+const VIEW_NOTES = { hist: '10 秒平均，近 2 小時', skew: '10 秒平均，今天 08:00 起；下2檔 Put − 價平 Put（點）',
+  spread: '10 秒平均，今天 08:00 起；價平 Call − Put（點）', pinning: '近 14 天、每分鐘一筆；到期 = 星期×契約 proxy' }
+const view = ref('hist')
 const option = computed(() => {
   if (!hist.value?.rows.length) return null
   const c = hist.value.columns
@@ -177,94 +182,96 @@ const pinningBalance = computed(() => {
 </script>
 
 <template>
-  <section aria-labelledby="h-live">
-    <h2 id="h-live">判斷價平上下 5 檔<small>即時</small></h2>
-    <Ladder :block="judge" />
-  </section>
+  <div class="fit fit-strikes">
+    <section class="area-ladder" aria-labelledby="h-live">
+      <h2 id="h-live">判斷價平上下 5 檔<small>即時</small></h2>
+      <div class="fill-scroll"><Ladder :block="judge" /></div>
+    </section>
 
-  <section aria-labelledby="h-bal">
-    <h2 id="h-bal">平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
-    <Chart v-if="balOption" :option="balOption" label="台指期、判斷價平、中位數平衡價、最小差履約價的走勢" />
-    <p v-else class="empty">這段時間沒有紀錄。</p>
-  </section>
+    <section class="area-chart" aria-labelledby="h-bal">
+      <h2 id="h-bal">平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
+      <Chart v-if="balOption" :option="balOption" label="台指期、判斷價平、中位數平衡價、最小差履約價的走勢" />
+      <p v-else class="empty">這段時間沒有紀錄。</p>
+    </section>
 
-  <section aria-labelledby="h-skew">
-    <h2 id="h-skew">Skew 下檔偏斜<small>10 秒平均，今天 08:00 起；下2檔 Put − 價平 Put（點）</small></h2>
-    <Chart v-if="skewOption" :option="skewOption" label="Skew 與 15 分鐘變化的走勢" />
-    <p v-else class="empty">這段時間沒有紀錄。</p>
-    <div v-if="skewGroups.length" class="scroll">
-      <table class="table table-compact">
-        <thead><tr class="table-row"><th class="table-heading" scope="col">ΔSkew 事件分組</th><th class="table-heading table-numeric" scope="col">事件數</th>
-          <th class="table-heading table-numeric" scope="col">30分後 反轉 / 期貨命中</th><th class="table-heading table-numeric" scope="col">60分後 反轉 / 期貨命中</th></tr></thead>
-        <tbody>
-          <tr v-for="g in [...skewGroups, ...skewNormGroups]" :key="g.label" class="table-row">
-            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
-            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="empty">Skew_norm = Skew ÷ 價平跨式 mid，與點數版並排比較；norm 事件門檻 = 10 點 ÷ 跨式中位數，既有門檻不變。</p>
-  </section>
-
-  <section aria-labelledby="h-spread">
-    <h2 id="h-spread">C−P spread_atm<small>10 秒平均，今天 08:00 起；價平 Call − Put（點）</small></h2>
-    <Chart v-if="spreadOption" :option="spreadOption" label="C−P spread 與絕對值的走勢" />
-    <p v-else class="empty">這段時間沒有紀錄。</p>
-    <div v-if="spreadGroups.length" class="scroll">
-      <table class="table table-compact">
-        <thead><tr class="table-row"><th class="table-heading" scope="col">分組（錨點每 15 分）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
-          <th class="table-heading table-numeric" scope="col">30分後 方向命中 / 期貨區間</th><th class="table-heading table-numeric" scope="col">60分後 方向命中 / 期貨區間</th></tr></thead>
-        <tbody>
-          <tr v-for="g in spreadGroups" :key="g.label" class="table-row">
-            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
-            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="empty">方向與波動分開驗：符號看方向命中，|spread| 前 20%（歷史分位數門檻）vs 中段看後續區間。</p>
-  </section>
-
-  <section aria-labelledby="h-pinning">
-    <h2 id="h-pinning">到期日 pinning 分層<small>近 14 天、每分鐘一筆；到期 = 星期×契約 proxy</small></h2>
-    <div v-if="pinningDist.length" class="scroll">
-      <table class="table table-compact">
-        <thead><tr class="table-row"><th class="table-heading" scope="col">現貨到最近 50 點履約價距離</th><th class="table-heading table-numeric" scope="col">筆數</th>
-          <th class="table-heading table-numeric" scope="col">平均（點）</th><th class="table-heading table-numeric" scope="col">中位（點）</th>
-          <th class="table-heading table-numeric" scope="col">≤5 點占比</th><th class="table-heading table-numeric" scope="col">≤10 點占比</th></tr></thead>
-        <tbody>
-          <tr v-for="g in pinningDist" :key="g.label" class="table-row">
-            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
-            <td class="table-cell table-numeric">{{ g.mean }}</td><td class="table-cell table-numeric">{{ g.median }}</td>
-            <td class="table-cell table-numeric">{{ g.le5 }}</td><td class="table-cell table-numeric">{{ g.le10 }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <div v-if="pinningBalance.length" class="scroll">
-      <table class="table table-compact">
-        <thead><tr class="table-row"><th class="table-heading" scope="col">平衡價到達率（依 |平衡價−期貨| 分箱）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
-          <th class="table-heading table-numeric" scope="col">30分內到達</th><th class="table-heading table-numeric" scope="col">60分內到達</th></tr></thead>
-        <tbody>
-          <tr v-for="g in pinningBalance" :key="g.label" class="table-row">
-            <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
-            <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="empty">假日順延/換約日時 proxy 會錯位，須人工核對；週契約結算區間規則未查證，未寫死時間。</p>
-  </section>
-
-  <section aria-labelledby="h-hist">
-    <h2 id="h-hist">各檔波動走勢（10 秒平均，近 2 小時）</h2>
-    <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇 Call 或 Put">
-      <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="call_vol" />Call</label>
-      <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="put_vol" />Put</label>
-    </div>
-    <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
-    <Chart v-if="option" :option="option" :label="`判斷價平上下 5 檔的 ${side === 'call_vol' ? 'Call' : 'Put'} 波動走勢，價平為粗線`" />
-    <p v-else>--（此區間沒有紀錄）</p>
-  </section>
+    <!-- 右下一次只看一組，整頁才放得進一個畫面 -->
+    <section class="area-chart" aria-labelledby="h-more">
+      <h2 id="h-more">{{ VIEWS[view] }}<small>{{ VIEW_NOTES[view] }}</small></h2>
+      <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇要看的走勢">
+        <label v-for="(t, k) in VIEWS" :key="k" class="segmented-item"><input v-model="view" class="segmented-input" type="radio" name="view" :value="k" />{{ t }}</label>
+      </div>
+      <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
+      <template v-if="view === 'hist'">
+        <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇 Call 或 Put">
+          <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="call_vol" />Call</label>
+          <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="put_vol" />Put</label>
+        </div>
+        <Chart v-if="option" :option="option" :label="`判斷價平上下 5 檔的 ${side === 'call_vol' ? 'Call' : 'Put'} 波動走勢，價平為粗線`" />
+        <p v-else>--（此區間沒有紀錄）</p>
+      </template>
+      <template v-else-if="view === 'skew'">
+        <Chart v-if="skewOption" :option="skewOption" label="Skew 與 15 分鐘變化的走勢" />
+        <p v-else class="empty">這段時間沒有紀錄。</p>
+        <div v-if="skewGroups.length" class="scroll research-table">
+          <table class="table table-compact">
+            <thead><tr class="table-row"><th class="table-heading" scope="col">ΔSkew 事件分組</th><th class="table-heading table-numeric" scope="col">事件數</th>
+              <th class="table-heading table-numeric" scope="col">30分後 反轉 / 期貨命中</th><th class="table-heading table-numeric" scope="col">60分後 反轉 / 期貨命中</th></tr></thead>
+            <tbody>
+              <tr v-for="g in [...skewGroups, ...skewNormGroups]" :key="g.label" class="table-row">
+                <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+                <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="empty">Skew_norm = Skew ÷ 價平跨式 mid，與點數版並排比較；norm 事件門檻 = 10 點 ÷ 跨式中位數，既有門檻不變。</p>
+      </template>
+      <template v-else-if="view === 'spread'">
+        <Chart v-if="spreadOption" :option="spreadOption" label="C−P spread 與絕對值的走勢" />
+        <p v-else class="empty">這段時間沒有紀錄。</p>
+        <div v-if="spreadGroups.length" class="scroll research-table">
+          <table class="table table-compact">
+            <thead><tr class="table-row"><th class="table-heading" scope="col">分組（錨點每 15 分）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
+              <th class="table-heading table-numeric" scope="col">30分後 方向命中 / 期貨區間</th><th class="table-heading table-numeric" scope="col">60分後 方向命中 / 期貨區間</th></tr></thead>
+            <tbody>
+              <tr v-for="g in spreadGroups" :key="g.label" class="table-row">
+                <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+                <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="empty">方向與波動分開驗：符號看方向命中，|spread| 前 20%（歷史分位數門檻）vs 中段看後續區間。</p>
+      </template>
+      <div v-else class="fill-scroll">
+        <div v-if="pinningDist.length" class="scroll">
+          <table class="table table-compact">
+            <thead><tr class="table-row"><th class="table-heading" scope="col">現貨到最近 50 點履約價距離</th><th class="table-heading table-numeric" scope="col">筆數</th>
+              <th class="table-heading table-numeric" scope="col">平均（點）</th><th class="table-heading table-numeric" scope="col">中位（點）</th>
+              <th class="table-heading table-numeric" scope="col">≤5 點占比</th><th class="table-heading table-numeric" scope="col">≤10 點占比</th></tr></thead>
+            <tbody>
+              <tr v-for="g in pinningDist" :key="g.label" class="table-row">
+                <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+                <td class="table-cell table-numeric">{{ g.mean }}</td><td class="table-cell table-numeric">{{ g.median }}</td>
+                <td class="table-cell table-numeric">{{ g.le5 }}</td><td class="table-cell table-numeric">{{ g.le10 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="pinningBalance.length" class="scroll">
+          <table class="table table-compact">
+            <thead><tr class="table-row"><th class="table-heading" scope="col">平衡價到達率（依 |平衡價−期貨| 分箱）</th><th class="table-heading table-numeric" scope="col">錨點數</th>
+              <th class="table-heading table-numeric" scope="col">30分內到達</th><th class="table-heading table-numeric" scope="col">60分內到達</th></tr></thead>
+            <tbody>
+              <tr v-for="g in pinningBalance" :key="g.label" class="table-row">
+                <td class="table-cell">{{ g.label }}</td><td class="table-cell table-numeric">{{ g.n }}</td>
+                <td class="table-cell table-numeric">{{ g.h30 }}</td><td class="table-cell table-numeric">{{ g.h60 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="empty">假日順延/換約日時 proxy 會錯位，須人工核對；週契約結算區間規則未查證，未寫死時間。</p>
+      </div>
+    </section>
+  </div>
 </template>

@@ -36,7 +36,6 @@
   line-height: 1.5;
 }
 * { box-sizing: border-box; }
-html { scroll-padding-top: 4rem; }  /* 頂列是 sticky：跳到錨點或 Tab 移焦點時不被蓋住 */
 body { margin: 0; }
 h1, h2 { font-family: var(--text); font-weight: 700; letter-spacing: .02em; }
 h1 { font-size: 1.05rem; margin: 0; }
@@ -44,13 +43,21 @@ h2 { font-size: .95rem; margin: 1.6rem 0 .5rem; display: flex; align-items: base
 h2 small { font-weight: 400; color: var(--muted); font-size: .8rem; }
 :focus-visible { outline: 3px solid #2f6fdb; outline-offset: 2px; }
 
-/* ---- 頂列（Master UI navbar，保留深色與 sticky） ---- */
-header.navbar { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; background: var(--ink); color: #fff; padding-inline: 1.25rem; }
-header .navbar-brand { font-size: 1.05rem; margin: 0; color: #fff; }
-header .navbar-link { color: #c8cfdb; background: none; border: 0; cursor: pointer; }
-header .navbar-link:hover { color: #fff; }
-header .navbar-link[aria-current="page"] { color: var(--ink); background: #fff; font-weight: 700; }
-main { padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }
+/* ---- 左側欄（Master UI shell + nav）：寬度由 App.vue 設 --shell-sidebar；收合成 3rem 時 16px 圖示加 nav-item 左右 .5rem 剛好置中 ---- */
+.side { gap: .75rem; padding: .75rem .5rem; background: var(--sheet); border-inline-end: 1px solid var(--rule); }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: .25rem; padding-inline-start: .5rem; }
+.side-collapsed .side-head { justify-content: center; padding: 0; }
+.side-brand { font-size: 1rem; white-space: nowrap; }
+.side-foot { margin: auto 0 0; white-space: normal; }
+.side-collapsed .side-foot { align-self: center; }
+/* 窄螢幕：側欄變抽屜，頂端補一列放「選單」與連線狀態 */
+.topline { display: none; }
+@container shell (inline-size < 48rem) {
+  .topline { display: flex; align-items: center; gap: .6rem; padding: .5rem 0; }
+  .topline-title { font-family: var(--text); font-weight: 700; }
+  .topline .badge { margin: 0 0 0 auto; }
+}
+main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }  /* shell 格線裡 margin:auto 會讓它不撐滿欄寬，所以明寫 width */
 
 /* ---- 報價列 ---- */
 .ticker {
@@ -62,25 +69,35 @@ main { padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }
 .ticker .stat:first-child { padding-left: 0; border-left: 0; }
 .ticker .stat-value { font-size: 1.3rem; font-weight: 600; margin: 0; }
 .ticker .stat-label { margin: 0; }
+.ticker .contract { margin-left: auto; }
+.ticker .contract .badge { margin-left: .4rem; }
 .alert { margin-top: 1rem; }
 
-/* ---- 主舞台：左讀數、右蝴蝶圖 ---- */
-.readout { padding: .4rem 1rem 1rem; }
+/* ---- 總覽：關鍵數字列 → 蝴蝶圖＋右側明細 → 其他資料（一次一組） ---- */
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-top: 1rem; }
+.kpi { --card-padding: .8rem 1rem; --stat-size: 1.7rem; }
+.kpi .stat-label small { margin-left: .4rem; color: var(--muted); font-size: .75rem; }
+.kpi .stat-description { margin: .15rem 0 0; }
+.bal-text { color: var(--balance); }
+.atm-chip { display: inline-block; background: var(--atm); color: var(--ink); font-weight: 700; padding: 0 .5rem; border-radius: 3px; }
+
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1rem; margin-top: 1rem; align-items: start; }
 .hero { padding: .5rem; }
-.stage { display: grid; grid-template-columns: minmax(250px, 300px) 1fr; gap: 1.5rem; margin-top: 1rem; align-items: start; }
-.readout h2:first-child { margin-top: .4rem; }
-.atm-strike { margin: 0 0 .4rem; }
-.atm-chip { display: inline-block; background: var(--atm); color: var(--ink); font-size: 2rem; font-weight: 700; padding: 0 .6rem; border-radius: 3px; line-height: 1.3; }
-.kv { margin: 0; }
-.kv div { display: flex; justify-content: space-between; gap: 1rem; padding: .22rem 0; border-bottom: 1px solid var(--rule); }
-.kv dt { font-family: var(--text); color: var(--muted); font-size: .85rem; }
-.kv dd { margin: 0; font-weight: 600; text-align: right; }
-.kv.big dd { font-size: 1.6rem; line-height: 1.2; }
-.kv.big div { align-items: baseline; }
+.readout { display: grid; gap: 1rem; }
+.side-card { --card-padding: .8rem 1rem; --card-title-size: .95rem; }
+.side-card .card-title { margin: 0; }
+.side-card .card-title small { margin-left: .5rem; font-weight: 400; color: var(--muted); font-size: .78rem; }
+
+.more { margin-top: 1.5rem; }
+.more-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .5rem; }
+.more-head h2 { margin: 0; }
+.more-note { margin: 0 0 .3rem; color: var(--muted); font-family: var(--text); font-size: .8rem; }
+.weighted-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .75rem 1.5rem;
+  padding: .8rem 1rem; background: var(--sheet); border: 1px solid var(--rule); }
 
 .custom-atm {
   display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .35rem .6rem;
-  margin-top: .8rem; padding: .6rem; background: var(--sheet); border: 1px solid var(--rule);
+  margin-top: .2rem;
 }
 .custom-atm label { font-family: var(--text); font-size: .85rem; color: var(--muted); }
 .custom-atm output { text-align: right; font-weight: 600; }
@@ -96,6 +113,7 @@ main { padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }
 .ladder thead th.c { text-align: right; color: var(--call); font-weight: 700; }
 .ladder thead th.p { text-align: left; color: var(--put); font-weight: 700; }
 .ladder td, .ladder th { border: 0; padding: .28rem .5rem; }
+.ladder thead th, .ladder .strike, .ladder .adv, .ladder .gap { white-space: nowrap; }  /* 窄欄不折行，空間讓長條讓出 */
 .ladder tbody tr + tr td, .ladder tbody tr + tr th { border-top: 1px solid #eef0f3; }
 .ladder .adv { width: 6.5rem; font-size: .9rem; }
 .ladder tr > .adv:last-child { text-align: left; }
@@ -125,8 +143,7 @@ main { padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }
   position: relative; top: -.75rem; padding: 0 .45rem; font-style: normal; font-size: .72rem; font-weight: 700;
   background: var(--balance); color: #fff; border-radius: 2px; font-family: var(--text);
 }
-.kv .bal-mid dd { color: var(--balance); }
-.kv .bal-min dd { color: var(--closest); }
+
 @media (prefers-reduced-motion: no-preference) { .ladder .fill { transition: width .35s ease-out; } }
 
 /* ---- 一般表格 ---- */
@@ -136,7 +153,6 @@ caption { text-align: left; font-family: var(--text); font-size: .8rem; color: v
 td.msg { white-space: normal; }
 .empty { color: var(--muted); font-family: var(--text); text-align: left; }
 p.empty { padding: 1.2rem; background: var(--sheet); border: 1px dashed var(--rule); }
-.lower { display: grid; grid-template-columns: 1fr minmax(240px, 320px); gap: 1.5rem; align-items: start; }
 
 .up { color: var(--call); }
 .down { color: var(--put); }
@@ -152,30 +168,34 @@ tr.atm th { background: var(--atm); }
 
 /* 圖表、設定 */
 .chart { width: 100%; height: 380px; background: var(--sheet); border: 1px solid var(--rule); }
-.settings fieldset { margin: .8rem 0; background: var(--sheet); border: 1px solid var(--rule); }
-.settings legend { font-family: var(--text); font-weight: 700; padding: 0 .3rem; }
-.settings label { display: inline-block; margin: .3rem 1rem .3rem 0; font-family: var(--text); }
-.settings input:invalid { border-color: var(--call); }
-.settings .input-sm { width: auto; display: inline-block; }
 .segmented { margin-bottom: .5rem; }
+
+/* ---- 設定頁：Master UI form（每段標題在左、欄位在右，窄時上下疊） ---- */
+.settings { margin-top: 1rem; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; align-items: start; }
+.settings-col { padding: 1rem 1.1rem; background: var(--sheet); border: 1px solid var(--rule); }
+.settings-foot { margin-top: .75rem; }
+.settings .form-title { margin: 0; }
+.weights .input { width: 100%; min-width: 4rem; }
+.save-bar { align-items: center; }
+.danger-zone { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin-top: 1rem; padding: .6rem 1.1rem; border: 1px solid var(--call-soft); background: var(--sheet); }
+.danger-zone h2, .danger-zone p { margin: 0; }
+.danger-zone p { flex: 1 1 18rem; color: var(--muted); font-family: var(--text); font-size: .85rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .hero { min-width: 0; overflow-x: auto; }  /* 窄螢幕時蝴蝶圖自己橫捲，不撐寬整頁 */
 
 /* 觸控裝置：可點目標至少 44px 高 */
 @media (pointer: coarse) {
-  .navbar-link, .btn, .input, .segmented-item {
+  .btn, .input, .segmented-item {
     min-height: 44px;
   }
+  .nav { --nav-item-height: 2.75rem; }
 }
 
 @media (max-width: 900px) {
-  .stage, .lower { grid-template-columns: minmax(0, 1fr); }
-  /* 頂列不黏住、頁籤單列橫捲：手機上把畫面留給資料 */
-  header.navbar { position: static; padding: .5rem .75rem; }
-  html { scroll-padding-top: 0; }
-  header.navbar .navbar-nav { display: flex; flex-wrap: nowrap; overflow-x: auto; width: 100%; order: 3; }
-  .navbar-link { white-space: nowrap; }
+  .stage { grid-template-columns: minmax(0, 1fr); }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   main { padding: 0 .75rem 2rem; }
   .ticker { margin: 0 -.75rem; padding: .5rem .75rem; row-gap: .4rem; }
   .ticker .stat { padding: 0 .7rem; }
@@ -183,5 +203,83 @@ tr.atm th { background: var(--atm); }
   .ladder .strike { width: 5.5rem; }
   .ticker .stat-value { font-size: 1.1rem; }
 }
-.settings .fieldset:not(:has(table)) { display: flex; flex-direction: row; flex-wrap: wrap; gap: .4rem 1.4rem; align-items: center; }
-.settings .fieldset label { margin: 0; }
+
+/* ---- 側欄右下卡片：明細 / 兩組區塊 / 期貨 / 權值股 一次一組 ---- */
+.side-more .segmented { margin: 0; }
+.side-scroll { min-height: 0; overflow: auto; }
+
+/* ---- 一頁剛好：桌機、平板橫放（夠寬也夠高）時整頁不捲動，內容依畫面高度伸縮；
+       真的放不下時只有該面板自己捲。手機太窄塞不下，照一般方式上下捲。 ---- */
+.fill-scroll { overflow: auto; min-height: 0; }
+.fit-options > section, .area-chart, .area-ladder, .area-signals { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fit h2 { margin: 0 0 .4rem; }
+
+@media (min-width: 900px) and (min-height: 600px) {
+  main { display: flex; flex-direction: column; height: 100%; padding-bottom: 0; }
+  .fit { flex: 1; min-height: 0; padding-block: .75rem; }
+  .fit .chart { flex: 1; height: auto; min-height: 0; }
+  .fit .fill-scroll { flex: 1; }
+  .fit .alert { margin-top: 0; }
+
+  /* 總覽：報價列、關鍵數字固定高，蝴蝶圖與側欄吃掉剩下高度 */
+  .fit-dash { display: flex; flex-direction: column; gap: .75rem; padding-top: 0; }
+  .fit-dash .kpis, .fit-dash .stage { margin-top: 0; }
+  .fit-dash .stage { flex: 1; min-height: 0; align-items: stretch; }
+  .fit-dash .hero { min-height: 0; overflow: auto; }
+  /* shortcut: table 的 height 不含 caption，先扣掉 caption 約 2rem 高；caption 字級或行數改了要一起調 */
+  .fit-dash .ladder, .area-ladder .ladder { height: calc(100% - 2rem); }
+  .fit-dash .readout { min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+  .fit-dash .side-more { min-height: 0; display: flex; flex-direction: column; }
+  .fit-dash .side-scroll { flex: 1; }
+
+  /* T 字報價：兩組並排（夠寬時），各自佔滿高度 */
+  .fit-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(34rem, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 1rem; }
+  .fit-options .tquote { height: 100%; }
+
+  /* 上下 5 檔：左蝴蝶圖，右邊兩張圖上下 */
+  .fit-strikes { display: grid; grid-template-columns: minmax(30rem, 1fr) minmax(0, 1.2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  .fit-strikes .area-ladder { grid-row: 1 / 3; }
+  /* Skew/spread 下面有事件表：右下拿多一點高度，表格自己捲，圖才不會被擠扁 */
+  .fit-strikes:has(.research-table) { grid-template-rows: minmax(0, .6fr) minmax(0, 1.4fr); }
+  .fit-strikes .research-table { flex: none; max-height: 35%; overflow: auto; }
+
+  /* 走勢：左兩張圖上下，右邊訊號表 */
+  .fit-history { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  .fit-history > .alert { grid-column: 1 / -1; }
+  /* 每個區塊指定列位：沒有錯誤訊息時第 1 列是空的，不指定的話第一張圖會被自動排進那列（高度 0） */
+  .fit-history > .area-chart:nth-of-type(1) { grid-column: 1; grid-row: 2; }
+  .fit-history > .area-chart:nth-of-type(2) { grid-column: 1; grid-row: 3; }
+  .fit-history .area-signals { grid-column: 2; grid-row: 2 / 4; }
+  .fit-history:not(:has(> .alert)) { grid-template-rows: 0 minmax(0, 1fr) minmax(0, 1fr); row-gap: 0; }
+  .fit-history:not(:has(> .alert)) > .area-chart:nth-of-type(2) { margin-top: 1rem; }
+
+  /* Log：表格佔滿，表頭固定 */
+  .fit-log { display: flex; flex-direction: column; }
+
+  /* 設定：三欄並排，欄內放不下才自己捲 */
+  .fit-settings { display: flex; flex-direction: column; }
+  .fit-settings .settings { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 0; }
+  .fit-settings .settings-grid { flex: 1; min-height: 0; align-items: stretch; }
+  .fit-settings .settings-col { min-height: 0; overflow: auto; }
+  .fit-settings .danger-zone { margin-top: .75rem; }
+}
+
+/* 矮螢幕（例如 1366×768 筆電）：收緊列高、關鍵數字縮小，讓一頁仍放得下 */
+@media (min-width: 900px) and (min-height: 600px) and (max-height: 860px) {
+  .fit .table { --table-padding-y: .15rem; }
+  .fit-dash { gap: .5rem; }
+  .ticker { padding-block: .35rem; }
+  .kpi { --card-padding: .45rem .8rem; --stat-size: 1.35rem; }
+  .ladder td, .ladder th { padding-block: .1rem; }
+  .ladder .strike small { display: inline; margin-left: .3rem; }
+  .fit h2 { margin-bottom: .2rem; }
+}
+
+/* 窄桌機／平板橫放（900–1200px）：側欄改窄、蝴蝶圖窄欄縮小，表格才不必左右捲 */
+@media (min-width: 900px) and (max-width: 1200px) {
+  .stage { grid-template-columns: minmax(0, 1fr) 17rem; }
+  .ladder .strike { width: 5.5rem; }
+  .ladder .adv { width: auto; font-size: .8rem; }
+  .ladder td, .ladder th { padding-inline: .35rem; }
+  .fit-strikes { grid-template-columns: minmax(29rem, 1fr) minmax(0, 1fr); }
+}

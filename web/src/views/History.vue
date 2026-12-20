@@ -67,26 +67,33 @@ const signals = computed(() => {
 </script>
 
 <template>
-  <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
-  <section aria-labelledby="h-v10">
-    <h2 id="h-v10">判斷價平波動（10 秒平均，近 2 小時）</h2>
-    <Chart v-if="vol?.rows.length" :option="volOption" label="Call、Put 波動與 C-P 的 10 秒走勢" />
-    <p v-else>--（此區間沒有紀錄）</p>
-  </section>
-  <section aria-labelledby="h-macd">
-    <h2 id="h-macd">權值股淨買賣 1 分 MACD（當天 08:00 起）</h2>
-    <Chart v-if="macd?.rows.length" :option="macdOption" label="權值股淨買賣比的 MACD：OSC 長條、DIF 與 MACD 線" />
-    <p v-else>--（此區間沒有紀錄）</p>
-    <table class="table table-compact" v-if="signals.length">
-      <caption>買賣訊號（OSC 穿越 0）</caption>
-      <thead><tr class="table-row"><th class="table-heading" scope="col">時間</th><th class="table-heading" scope="col">訊號</th><th class="table-heading table-numeric" scope="col">OSC</th><th class="table-heading table-numeric" scope="col">淨買賣比</th></tr></thead>
-      <tbody>
-        <tr class="table-row" v-for="s in signals" :key="s.minute">
-          <th class="table-cell table-primary" scope="row">{{ s.minute }}</th>
-          <td class="table-cell table-numeric" :class="s.signal === '買進' ? 'up' : 'down'">{{ s.signal === '買進' ? '▲' : '▼' }}{{ s.signal }}</td>
-          <td class="table-cell table-numeric" :class="signed(s.osc, 4).cls">{{ signed(s.osc, 4).text }}</td><td class="table-cell table-numeric">{{ fmt(s.net * 100) }}%</td>
-        </tr>
-      </tbody>
-    </table>
-  </section>
+  <div class="fit fit-history">
+    <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
+    <section class="area-chart" aria-labelledby="h-v10">
+      <h2 id="h-v10">判斷價平波動（10 秒平均，近 2 小時）</h2>
+      <Chart v-if="vol?.rows.length" :option="volOption" label="Call、Put 波動與 C-P 的 10 秒走勢" />
+      <p v-else>--（此區間沒有紀錄）</p>
+    </section>
+    <section class="area-chart" aria-labelledby="h-macd">
+      <h2 id="h-macd">權值股淨買賣 1 分 MACD（當天 08:00 起）</h2>
+      <Chart v-if="macd?.rows.length" :option="macdOption" label="權值股淨買賣比的 MACD：OSC 長條、DIF 與 MACD 線" />
+      <p v-else>--（此區間沒有紀錄）</p>
+    </section>
+    <section class="area-signals" aria-labelledby="h-sig">
+      <h2 id="h-sig">買賣訊號<small>OSC 穿越 0</small></h2>
+      <div v-if="signals.length" class="fill-scroll">
+        <table class="table table-compact">
+                <thead><tr class="table-row"><th class="table-heading" scope="col">時間</th><th class="table-heading" scope="col">訊號</th><th class="table-heading table-numeric" scope="col">OSC</th><th class="table-heading table-numeric" scope="col">淨買賣比</th></tr></thead>
+          <tbody>
+            <tr class="table-row" v-for="s in signals" :key="s.minute">
+              <th class="table-cell table-primary" scope="row">{{ s.minute }}</th>
+              <td class="table-cell table-numeric" :class="s.signal === '買進' ? 'up' : 'down'">{{ s.signal === '買進' ? '▲' : '▼' }}{{ s.signal }}</td>
+              <td class="table-cell table-numeric" :class="signed(s.osc, 4).cls">{{ signed(s.osc, 4).text }}</td><td class="table-cell table-numeric">{{ fmt(s.net * 100) }}%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="empty">今天還沒有訊號。</p>
+    </section>
+  </div>
 </template>
