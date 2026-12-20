@@ -9,8 +9,8 @@ topic = "Quote"
 exe = 'C:/CTS_PLUS/daqCTS.exe'   # start.bat 自動開啟並登入用（xq_start.py）；帳密在環境變數 CTS_USER / CTS_PWD
 
 [futures]
-near = "12"         # Config!B5 近月
-far = "01"          # Config!B6 遠月
+near = "01"         # Config!B5 近月
+far = "02"          # Config!B6 遠月
 
 [options]
 contract = "週三"   # Dashboard!L4：週三 / 週五
