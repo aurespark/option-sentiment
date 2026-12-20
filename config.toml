@@ -42,7 +42,7 @@ enabled = true      # 每秒存研究用原始資料（option_quote 原始 Bid/P
 #   python dde_poc.py --request TX4N12C38900.TF-TotalVolume TX4N12P38900.TF-TotalVolume TX4N12C38900.TF-OI TX4N12P38900.TF-OI
 # （代號換成當期契約與價平履約價）確認四個都有數字、不是 None/--，再改 true 並重啟。
 # 開啟後多訂閱 44 個 item（11 檔×Call/Put×2 欄位）；無身分拆分的總量 PCR 只當情緒對照。
-pcr_enabled = false
+pcr_enabled = true   # 2026-12-20 實機驗證 TotalVolume/OI 有值（337/198/38/17）
 export_enabled = true   # 每日 05:40 自動匯出研究資料 zip 到 paths.export_dir（一交易日一檔）
 
 [compare]
