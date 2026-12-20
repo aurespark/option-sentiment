@@ -15,6 +15,7 @@ from store import Store
 
 ROOT = Path(__file__).parent.parent
 CFG = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))
+CFG["futures"] = {"near": "12", "far": "01"}  # fixture 固定 12 月期，config 換月不該弄壞測試
 TOP = parse_top((ROOT / "tests/fixtures/taifex_top.html").read_text(encoding="utf-8"))
 MON = datetime(2026, 12, 7)  # 星期一：週三契約 09:00–13:45 用現貨算價平
 
