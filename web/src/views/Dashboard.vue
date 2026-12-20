@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import CustomAtm from '../CustomAtm.vue'
 import { diff, fmt, session, signed } from '../format.js'
 import Ladder from '../Ladder.vue'
@@ -11,7 +11,14 @@ const w = computed(() => props.snap?.weighted ?? {})
 const rows = computed(() => (props.snap?.buysell ?? []).filter((r) => r.session === session(props.snap?.time)))
 const vol = computed(() => props.snap?.volatility ?? [])
 const judge = computed(() => vol.value[0])
+const pcr = computed(() => props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
+const model = ref(null)
+let modelTimer
+async function loadModel() { try { model.value = await (await fetch('/api/model')).json() } catch { /* 下次再試 */ } }
+onMounted(() => { loadModel(); modelTimer = setInterval(loadModel, 30000) })
+onUnmounted(() => clearInterval(modelTimer))
+const dirText = { up: '漲', down: '跌', flat: '盤' }
 const ticker = computed(() => [
   ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
   ['台積電', fmt(q.value.tsmc)], ['台積電期', fmt(q.value.tsmc_futures)], ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc))],
@@ -33,6 +40,16 @@ const ticker = computed(() => [
       <p v-for="[m, e] in errors" :key="m" class="alert-description"><b>{{ m }}</b>：{{ e }}</p>
     </div>
   </div>
+
+  <section class="sheet" aria-label="市場狀態與預測" style="margin-bottom:1rem;padding:1rem">
+    <h2>市場狀態（HMM）＋方向預測（LCS）</h2>
+    <template v-if="model?.status === 'ok'">
+      <p><b>{{ model.regime }}</b>　下跌 {{ model.probabilities[0] }}／盤整 {{ model.probabilities[1] }}／上漲 {{ model.probabilities[2] }}</p>
+      <p>LCS：<span v-for="h in [1,3,5,10]" :key="h">{{ h }}分 {{ dirText[model.lcs[h].direction] }}（信心 {{ model.lcs[h].confidence }}）　</span></p>
+      <p class="empty">模型 {{ model.model_version }}，訓練至 {{ model.trained_until }}，OOS 命中率 {{ model.oos_accuracy }}；Emo 為單契約 spread 代替版，影子模式僅供決策參考。</p>
+    </template>
+    <p v-else class="empty">{{ model?.note ?? '模型載入中…' }}</p>
+  </section>
 
   <div class="stage">
     <aside class="readout sheet" aria-label="價平與情緒讀數">
@@ -64,7 +81,15 @@ const ticker = computed(() => [
         <dl class="kv big">
           <div><dt>C-P 波動</dt><dd :class="signed(judge?.cp_vol).cls">{{ signed(judge?.cp_vol).text }}</dd></div>
           <div><dt>進退差</dt><dd :class="signed(judge?.adv_diff).cls">{{ signed(judge?.adv_diff).text }}</dd></div>
+          <div><dt>Skew（下2檔Put−價平Put）</dt><dd :class="signed(judge?.skew).cls">{{ signed(judge?.skew).text }}</dd></div>
+          <div><dt>Skew_norm（Skew÷價平跨式）</dt><dd :class="signed(judge?.skew_norm, 3).cls">{{ signed(judge?.skew_norm, 3).text }}</dd></div>
+          <div><dt>C−P spread（價平Call−Put）</dt><dd :class="signed(judge?.spread_atm).cls">{{ signed(judge?.spread_atm).text }}</dd></div>
         </dl>
+        <dl class="kv">
+          <div><dt>PC ratio 成交量（上下5檔）</dt><dd>{{ pcr.enabled ? fmt(pcr.volume?.ratio, 3) : '未啟用' }}</dd></div>
+          <div><dt>PC ratio 未平倉（上下5檔）</dt><dd>{{ pcr.enabled ? fmt(pcr.oi?.ratio, 3) : '未啟用' }}</dd></div>
+        </dl>
+        <p class="empty">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
         <dl class="kv">
           <div><dt>開盤 Call / Put</dt><dd>{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
           <div><dt>價平 Call / Put</dt><dd>{{ fmt(judge?.atm_call_vol) }} / {{ fmt(judge?.atm_put_vol) }}</dd></div>
@@ -108,19 +133,19 @@ const ticker = computed(() => [
       <h2 id="h-bs">期貨委買賣<small>{{ session(snap?.time) === 'night' ? '夜盤' : '日盤' }}</small></h2>
       <div class="scroll">
         <table class="table table-compact">
-          <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th><th class="table-heading table-numeric" scope="col">均買</th>
-            <th class="table-heading table-numeric" scope="col">均賣</th><th class="table-heading table-numeric" scope="col">委買口差</th><th class="table-heading table-numeric" scope="col">委買筆差</th></tr></thead>
+          <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th>
+            <th class="table-heading table-numeric" scope="col">委買口差</th><th class="table-heading table-numeric" scope="col">委買筆差</th></tr></thead>
           <tbody>
             <tr class="table-row" v-for="r in rows" :key="r.symbol">
-              <th class="table-cell table-primary" scope="row">{{ r.name ?? r.symbol }}</th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
-              <td class="table-cell table-numeric">{{ fmt(r.avg_bid) }}</td><td class="table-cell table-numeric">{{ fmt(r.avg_ask) }}</td>
+              <th class="table-cell table-primary" scope="row">{{ r.symbol }}</th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_contract, 0).cls">{{ signed(r.diff_contract, 0).text }}</td>
               <td class="table-cell table-numeric" :class="signed(r.diff_size, 0).cls">{{ signed(r.diff_size, 0).text }}</td>
             </tr>
-            <tr class="table-row" v-if="!rows.length"><td colspan="7" class="table-cell empty">還沒收到期貨報價。</td></tr>
+            <tr class="table-row" v-if="!rows.length"><td colspan="5" class="table-cell empty">還沒收到期貨報價。</td></tr>
           </tbody>
         </table>
       </div>
+      <p class="empty">精簡訂閱：只有台指期近月（FITXN 近月）訂閱成交量與委買賣深度，其餘期貨只訂成交價，-- 為未訂閱。</p>
     </section>
 
     <section aria-labelledby="h-w">
