@@ -185,10 +185,10 @@ with tempfile.TemporaryDirectory() as tmp:
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
     e2.tick(at(MON, 10))
     assert len(subs[-1]) == 266, len(subs[-1])
-    # research 存 spread_atm/skew_norm，PCR 關閉時 PCR 欄位為 NULL
+    # research 存 spread_atm/skew_norm；PCR 已開啟但假報價無量/OI，ratio 為 None
     r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
-    assert e.latest["pcr"] == {"enabled": False}
+    assert e.latest["pcr"]["enabled"] is True
 
     # PCR 開關開：多訂 44 個 item（判斷價平 11 檔×Call/Put×TotalVolume/OI），
     # 計算/儲存正確；自定區塊不訂量/OI
