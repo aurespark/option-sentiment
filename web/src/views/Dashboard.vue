@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import Chart from '../Chart.vue'
 import CustomAtm from '../CustomAtm.vue'
 import { diff, fmt, session, signed } from '../format.js'
 import Ladder from '../Ladder.vue'
@@ -26,6 +27,14 @@ const legName = computed(() => {
   return `${c.contract} TX${leg.code}N${leg.month}`
 })
 const bal = computed(() => judge.value?.balance)
+// 權值股買賣力道圓餅圖：買進 vs 賣出占比
+const weightedPie = computed(() => ({
+  tooltip: { trigger: 'item' },
+  legend: { bottom: 0 },
+  series: [{ type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'],
+    label: { formatter: '{b} {d}%' },
+    data: [{ name: '買進', value: w.value.buy ?? 0 }, { name: '賣出', value: w.value.sell ?? 0 }] }],
+}))
 // 右下卡片一次只開一組，整頁才放得進一個畫面
 const PANELS = { detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
 const panel = ref('futures')
@@ -151,6 +160,7 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
             </table>
 
             <template v-else>
+            <Chart :option="weightedPie" label="權值股買進與賣出占比圓餅圖" style="height:16rem" />
             <dl class="data-list">
               <div v-for="[k, v, c] in [['總量', fmt(w.total_vol, 0)], ['瞬間量', fmt(w.instant_vol, 0)], ['金額', fmt(w.amount, 0)], ['買進', fmt(w.buy, 0)], ['賣出', fmt(w.sell, 0)], ['買賣差', signed(w.diff, 0).text, signed(w.diff, 0).cls]]" :key="k" class="data-list-item">
                 <dt class="data-list-term">{{ k }}</dt><dd class="data-list-value"><span :class="c">{{ v }}</span></dd>
