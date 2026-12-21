@@ -76,8 +76,10 @@ class Engine:
             for n in ("", "N"):
                 for m in (f["near"], f["far"]):
                     items.add(f"{root}{n}{m}.TF-Price")
-        fut = self.fut_item.rsplit("-", 1)[0]  # 台指期近月保留量與深度（研究用）
-        items |= {f"{fut}-{fld}" for fld in FUT_DEPTH_FIELDS}
+        # 台指期近月保留量與深度（研究用）：日盤代號不含 N、夜盤含 N，兩邊都要訂，
+        # 只訂夜盤會讓日盤成交量/口差/筆差全空（2026-12-21 實機發現）
+        for n in ("", "N"):
+            items |= {f"FITX{n}{f['near']}.TF-{fld}" for fld in FUT_DEPTH_FIELDS}
         items |= {f"{code}.TW-{fld}" for code, _, _ in self.stocks for fld in STOCK_FIELDS}
         return items
 

@@ -170,13 +170,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(x == 1.0 for x in adv)  # Call 委買每秒 +1 → 進退 +1
 
     # 精簡訂閱：期貨矩陣 252 → 台指期近月 Price+量+深度、其他期貨只 Price；
-    # 總訂閱（判斷=自定價平）370 → 151，自定價平不同時 436 → 217
+    # 總訂閱（判斷=自定價平）370 → 156，自定價平不同時 436 → 222
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10))
     items = subs[-1]
-    assert len(items) == 151, len(items)
+    assert len(items) == 200, len(items)
     assert "FITXN12.TF-TotalVolume" in items and "FITXN12.TF-NWTotalBidSize" in items
-    assert "FITX12.TF-Price" in items and "FITX12.TF-TotalVolume" not in items
+    assert "FITX12.TF-TotalVolume" in items and "FITX12.TF-NWTotalBidContract" in items  # 日盤近月也要量與深度
     assert "FICDFN01.TF-Price" in items and not any("-Name" in i or "Each" in i for i in items)
     assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
     assert not any("OI" in i for i in items)  # PCR 預設關，不訂量/OI
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
     e2.tick(at(MON, 10))
-    assert len(subs[-1]) == 217, len(subs[-1])
+    assert len(subs[-1]) == 266, len(subs[-1])
     # research 存 spread_atm/skew_norm，PCR 關閉時 PCR 欄位為 NULL
     r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
