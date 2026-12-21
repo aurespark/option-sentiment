@@ -488,6 +488,9 @@ def main():
     # 網頁開著的 WebSocket 不擋停止；Claude 終端機分頁送不到 Ctrl+C，所以另開 PUT /api/shutdown
     host = cfg.get("server", {}).get("host", "127.0.0.1")
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=a.port, timeout_graceful_shutdown=3))
+    if host != "127.0.0.1":  # 本機 start.bat 檢查與瀏覽器仍走 127.0.0.1，另開一個同 app 伺服器
+        local = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, timeout_graceful_shutdown=3))
+        threading.Thread(target=local.run, name="local-server", daemon=True).start()
     app.state.shutdown = lambda: setattr(server, "should_exit", True)
     try:
         server.run()
