@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "FITX12.TF-TotalVolume" in items and "FITX12.TF-NWTotalBidContract" in items  # 日盤近月也要量與深度
     assert "FICDFN01.TF-Price" in items and not any("-Name" in i or "Each" in i for i in items)
     assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
-    assert not any("OI" in i for i in items)  # PCR 預設關，不訂量/OI
+    assert any("-OI" in i for i in items)  # PCR 已開啟，訂量/OI
     cfg2 = copy.deepcopy(e.cfg)
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
