@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from calc.aggregate import agg_10s, macd_1m, pinning_stats, skew_events, skew_series, spread_stats
 from calc.atm import parse_weight
 from calc.common import parse_number
+from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
 from calc.volatility import VolResult, balance
 from collector import merge
 from engine import FUT_ROOTS, SPOT
@@ -267,6 +268,47 @@ def create_app(cfg, src):
             stats_norm = skew_events(norm_series, thresh=10.0 / median(straddles))
         return {"columns": ["time", "skew", "dskew15", "futures", "dfut15", "skew_norm", "dskew_norm15"],
                 "rows": out, "stats": skew_events(series), "stats_norm": stats_norm}
+
+    @app.get("/api/volatility/smile")
+    def get_smile():
+        """IV 微笑：最新一分鐘各檔 Call/Put IV（BS 反解 mid）+ 量/OI 柱，
+        附前一交易日最後一分鐘 IV 對照（異常檔位監控）。到期星期 proxy、利率固定。"""
+        latest = query("SELECT MAX(ts) FROM option_quote")[0][0]
+        if not latest:
+            return {"rows": []}
+        minute = latest[:16]
+        fut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (minute,))[0][0]
+        prev_day = query("SELECT MAX(substr(ts,1,10)) FROM option_quote WHERE substr(ts,1,10) < ?",
+                         (minute[:10],))[0][0]
+        prev = {}
+        if prev_day:
+            pm = query("SELECT MAX(substr(ts,1,16)) FROM option_quote WHERE substr(ts,1,10)=?",
+                       (prev_day,))[0][0]
+            pfut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (pm,))[0][0]
+            pt = years_to_expiry(datetime.strptime(pm, "%Y-%m-%d %H:%M"), cfg["options"]["contract"])
+            for strike, cb, ca, pb, pa in query(
+                    "SELECT strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask) "
+                    "FROM option_quote WHERE substr(ts,1,16)=? GROUP BY strike", (pm,)):
+                prev[strike] = (
+                    implied_vol((cb + ca) / 2 if cb is not None and ca is not None else None, pfut, strike, pt, True),
+                    implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, pfut, strike, pt, False))
+        t = years_to_expiry(datetime.strptime(minute, "%Y-%m-%d %H:%M"), cfg["options"]["contract"])
+        rows = []
+        for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
+                       "AVG(call_volume), AVG(put_volume), AVG(call_oi), AVG(put_oi) "
+                       "FROM option_quote WHERE substr(ts,1,16)=? GROUP BY offset, strike ORDER BY offset", (minute,)):
+            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi = r
+            civ = implied_vol((cb + ca) / 2 if cb is not None and ca is not None else None, fut, strike, t, True)
+            piv = implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, fut, strike, t, False)
+            pc, pp = prev.get(strike, (None, None))
+            rows.append({"offset": offset, "strike": strike,
+                         "call_iv": civ, "put_iv": piv,
+                         "call_iv_prev": pc, "put_iv_prev": pp,
+                         "call_delta": bs_delta(fut, strike, t, civ, True),
+                         "put_delta": bs_delta(fut, strike, t, piv, False),
+                         "call_volume": cv, "put_volume": pv, "call_oi": coi, "put_oi": poi})
+        return {"time": minute, "futures": fut, "contract": cfg["options"]["contract"],
+                "days_to_expiry": round(t * 365, 2), "rows": rows}
 
     @app.get("/api/volatility/spread")
     def get_spread(start: Start = None, end: End = None):

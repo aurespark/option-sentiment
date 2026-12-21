@@ -14,12 +14,13 @@ const bal = ref(null)
 const skew = ref(null)
 const spread = ref(null)
 const pinning = ref(null)
+const smile = ref(null)
 const error = ref('')
 async function load() {
   try {
-    const [a, b, s, sp, pn] = await Promise.all(
+    const [a, b, s, sp, pn, sm] = await Promise.all(
       ['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew',
-       '/api/volatility/spread', '/api/research/pinning'].map(async (u) => {
+       '/api/volatility/spread', '/api/research/pinning', '/api/volatility/smile'].map(async (u) => {
         const r = await fetch(u)
         if (!r.ok) throw new Error(`${u} ${r.status}`)
         return r.json()
@@ -29,6 +30,7 @@ async function load() {
     skew.value = s
     spread.value = sp
     pinning.value = pn
+    smile.value = sm
     error.value = ''
   } catch (e) {
     error.value = `走勢讀取失敗：${e.message}`
@@ -40,10 +42,10 @@ onBeforeUnmount(() => clearInterval(timer))
 
 const side = ref('call_vol')
 // 右下切換的走勢/研究區塊
-const VIEWS = { hist: '各檔波動', skew: 'Skew', spread: 'C−P spread', pinning: 'Pinning' }
+const VIEWS = { smile: 'IV 微笑', hist: '各檔波動', skew: 'Skew', spread: 'C−P spread', pinning: 'Pinning' }
 const VIEW_NOTES = { hist: '10 秒平均，近 2 小時', skew: '10 秒平均，今天 08:00 起；下2檔 Put − 價平 Put（點）',
-  spread: '10 秒平均，今天 08:00 起；價平 Call − Put（點）', pinning: '近 14 天、每分鐘一筆；到期 = 星期×契約 proxy' }
-const view = ref('hist')
+  spread: '10 秒平均，今天 08:00 起；價平 Call − Put（點）', smile: 'BS 反解 mid、到期星期 proxy；柱 = 量/OI，虛線 = 前一日 IV', pinning: '近 14 天、每分鐘一筆；到期 = 星期×契約 proxy' }
+const view = ref('smile')
 const option = computed(() => {
   if (!hist.value?.rows.length) return null
   const c = hist.value.columns
@@ -179,6 +181,27 @@ const pinningBalance = computed(() => {
     Object.entries(bins).map(([bin, v]) => ({ label: `${label} 距離 ${bin} 點`, n: v.n,
       h30: `${pct(v.h30.hit_rate)}（n=${v.h30.n}）`, h60: `${pct(v.h60.hit_rate)}（n=${v.h60.n}）` })))
 })
+const smileOption = computed(() => {
+  const rows = smile.value?.rows ?? []
+  if (!rows.length) return null
+  const pct = (v) => (v == null ? null : +(v * 100).toFixed(2))
+  return {
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0 },
+    xAxis: { type: 'category', data: rows.map((r) => r.strike), name: '履約價' },
+    yAxis: [{ type: 'value', name: 'IV %', scale: true }, { type: 'value', name: '量/OI' }],
+    series: [
+      { name: 'Call IV', type: 'line', data: rows.map((r) => pct(r.call_iv)), smooth: true },
+      { name: 'Put IV', type: 'line', data: rows.map((r) => pct(r.put_iv)), smooth: true },
+      { name: 'Call IV 前日', type: 'line', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.call_iv_prev)) },
+      { name: 'Put IV 前日', type: 'line', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.put_iv_prev)) },
+      { name: 'Call 量', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.call_volume) },
+      { name: 'Put 量', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.put_volume) },
+      { name: 'Call OI', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.call_oi) },
+      { name: 'Put OI', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.put_oi) },
+    ],
+  }
+})
 </script>
 
 <template>
@@ -201,7 +224,12 @@ const pinningBalance = computed(() => {
         <label v-for="(t, k) in VIEWS" :key="k" class="segmented-item"><input v-model="view" class="segmented-input" type="radio" name="view" :value="k" />{{ t }}</label>
       </div>
       <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
-      <template v-if="view === 'hist'">
+      <template v-if="view === 'smile'">
+        <Chart v-if="smileOption" :option="smileOption" label="各履約價 Call/Put IV 微笑曲線與成交量、未平倉柱" />
+        <p v-else class="empty">還沒有 option_quote 資料（PCR 需開啟才有量/OI）。</p>
+        <p class="empty">聰明錢判讀未在臺指驗證，只作異常檔位監控；OI 盤中是否更新待確認。</p>
+      </template>
+      <template v-else-if="view === 'hist'">
         <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇 Call 或 Put">
           <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="call_vol" />Call</label>
           <label class="segmented-item"><input v-model="side" class="segmented-input" type="radio" name="side" value="put_vol" />Put</label>
