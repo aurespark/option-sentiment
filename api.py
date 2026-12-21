@@ -3,7 +3,7 @@
 啟動（XQ 須已開啟）：雙擊 start.bat（一鍵：建置、啟動、開瀏覽器），
 或手動 .venv\\Scripts\\python api.py   → 畫面 http://127.0.0.1:8000/，API 文件 /docs
 前端要先建置一次：cd web; npm install; npm run build（start.bat 會自動做）
-只綁 127.0.0.1，沒有登入機制；不要改成對外開放。
+預設只綁 127.0.0.1，沒有登入機制；遠端看只綁 Tailscale 私人 IP，不要 0.0.0.0 對外開放。
 """
 import argparse
 import asyncio
@@ -486,7 +486,8 @@ def main():
         raise SystemExit("collector 30 秒內沒有啟動完成，已停止並斷開 DDE")
     app = create_app(cfg, col)
     # 網頁開著的 WebSocket 不擋停止；Claude 終端機分頁送不到 Ctrl+C，所以另開 PUT /api/shutdown
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, timeout_graceful_shutdown=3))
+    host = cfg.get("server", {}).get("host", "127.0.0.1")
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=a.port, timeout_graceful_shutdown=3))
     app.state.shutdown = lambda: setattr(server, "should_exit", True)
     try:
         server.run()

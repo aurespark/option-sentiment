@@ -1,6 +1,9 @@
 # Collector 預設設定（對應 v6.1 的 Config、Dashboard!L4/K7、Option_data 權重表）。直接改本檔要重啟才生效；
 # 從網頁（API PUT /api/config）改的會存到 paths.settings，下一秒就套用。
 
+[server]
+host = "127.0.0.1"  # 手機遠端看：config.local.toml 設成 Tailscale IP（100.x.x.x），只綁私人網路、不要設 0.0.0.0
+
 [dde]
 service = "XQCTS"   # 中信版 XQ；v6.1 原本是 XQFAP
 topic = "Quote"
