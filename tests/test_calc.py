@@ -72,6 +72,7 @@ for contract, now, want in cases:
     got = target_price(contract, S, F, W, now)
     assert close(got[0], want[0]) and got[1:] == want[1:], (contract, now, got, want)
 assert target_price("週三", "--", F, W, at(MON, 10))[1] == "目前權重"  # 現貨失效 → 回權重表
+assert target_price("週三", 0, F, W, at(TUE, 8, 50))[0] == F  # 08:45 現貨未開：全用期貨，不可只算權重比例
 blank = {"wed": {"am": [""] * 5, "pm": [""] * 5}}
 assert target_price("週三", S, F, blank, at(THU, 10))[0] == S  # 權重無效：日盤備援用現貨
 assert target_price("週三", S, F, blank, at(THU, 21))[0] == F  # 夜盤備援用期貨
