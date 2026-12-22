@@ -15,7 +15,6 @@ import time
 
 from collector import load_config
 from calc.common import parse_number
-from engine import SPOT
 
 EXE = "daqCTS.exe"
 LOGIN_TIMEOUT = 30   # 等登入視窗出現（秒）
@@ -72,7 +71,13 @@ def dismiss_server_error():
     return False
 
 
-def dde_value(service, topic, item=SPOT):
+def check_items(cfg):
+    # 用台指期近月檢查 DDE：日夜盤都有值；加權指數 09:00 前沒值會白等到逾時
+    near = cfg["futures"]["near"]
+    return [f"FITX{near}.TF-Price", f"FITXN{near}.TF-Price"]
+
+
+def dde_value(service, topic, item):
     """只做一次 request（不 advise），用完一定斷開，XQ 不會留下訂閱。讀不到回 None。"""
     from dde import DdeClient  # Windows only；延後載入讓 wait_for 測試能在 Linux 跑
 
@@ -107,7 +112,7 @@ def main():
     have_creds = bool(os.getenv("CTS_USER") and os.getenv("CTS_PWD"))
     if running():
         print("XQ 已在執行，檢查 DDE ...")
-        if dde_value(service, topic) is None and have_creds:
+        if all(dde_value(service, topic, i) is None for i in check_items(cfg)) and have_creds:
             try:
                 if login_if_window_open():
                     print("XQ 停在登入畫面，已自動登入。")
@@ -123,7 +128,8 @@ def main():
             login(path)
         except Exception as e:  # 登入畫面改版、找不到視窗等：交給使用者手動登入，DDE 檢查照做
             print(f"自動登入失敗：{e!r}。請在 XQ 視窗手動登入，這裡會繼續等 DDE。")
-    print(f"等待 DDE（{service}|{topic} {SPOT}，最多 {DDE_TIMEOUT} 秒）...")
+    items = check_items(cfg)
+    print(f"等待 DDE（{service}|{topic} {' / '.join(items)}，最多 {DDE_TIMEOUT} 秒）...")
     server_error = []
 
     def on_poll():
@@ -131,14 +137,15 @@ def main():
             server_error.append(True)
             print("XQ 跳出「伺服器錯誤」已關閉：多半是週末維護或中信伺服器未回應，登入不會成功。")
 
-    v = wait_for(lambda: dde_value(service, topic), DDE_TIMEOUT, on_poll=on_poll)
+    v = wait_for(lambda: next((x for i in items if (x := dde_value(service, topic, i)) is not None), None),
+                 DDE_TIMEOUT, on_poll=on_poll)
     if v is None:
         if server_error:
             print("DDE 讀不到值，且 XQ 回報伺服器錯誤：請等交易時段再試，或確認網路後重新登入。")
         else:
             print("DDE 讀不到值。XQ 若已登入且畫面有報價，多半是 XQ 殘留了舊訂閱：請重開 XQ 後再執行 start.bat。")
         return 2
-    print(f"DDE 測試成功：{SPOT} = {v}")
+    print(f"DDE 測試成功：台指期近月 = {v}")
     return 0
 
 

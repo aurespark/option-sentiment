@@ -1,5 +1,5 @@
 """python -m tests.test_xq_start（在專案根目錄執行，不需要 XQ）：等 DDE 的輪詢邏輯。"""
-from xq_start import wait_for
+from xq_start import check_items, wait_for
 
 
 class Clock:
@@ -27,4 +27,5 @@ c, calls, polls = Clock(), iter([None, None, 1.0]), []
 def boom():
     polls.append(1); raise RuntimeError("dialog race")
 assert wait_for(lambda: next(calls), 10, 2, c.sleep, c, on_poll=boom) == 1.0 and len(polls) == 2
+assert check_items({"futures": {"near": "01"}}) == ["FITX01.TF-Price", "FITXN01.TF-Price"]
 print("PASS")
