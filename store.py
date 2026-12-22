@@ -143,6 +143,11 @@ class Store:
     def set_daily(self, date, key, value):
         self.db.execute("INSERT OR REPLACE INTO daily VALUES(?,?,?)", (date.isoformat(), key, value))
 
+    def latest_daily(self, key, on_or_before):
+        row = self.db.execute("SELECT value FROM daily WHERE key=? AND date<=? ORDER BY date DESC LIMIT 1",
+                              (key, on_or_before.isoformat())).fetchone()
+        return row[0] if row else None
+
     def export_csv(self, table, start, end, path):
         """匯出 [start, end) 的紀錄；沒有資料就不產生檔案（同 VBA）。先寫暫存檔再改名，避免留下半個檔案。回傳筆數。"""
         cols = "ts, contract, block, atm, call_vol, put_vol, cp_vol, atm_call, atm_put, open_call, open_put, " \

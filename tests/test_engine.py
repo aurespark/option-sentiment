@@ -86,6 +86,13 @@ with tempfile.TemporaryDirectory() as tmp:
         e.tick(at(MON + timedelta(days=1), *t))
         assert count(e, "volatility") - v0 == vol, t
 
+    # 夜盤/開盤前現貨沒值：用前一日加權收盤價當權重基準（週二 08:50 前一日下午 70:30）
+    e, _ = make(tmp, fake_quotes(38880))
+    e.store.set_daily(MON.date(), "spot_close", 39000)
+    e.q["TSE.TW-Price"] = "0"
+    e.tick(at(MON + timedelta(days=1), 8, 50))
+    assert e.latest["atm"]["price"] == 0.7 * 39000 + 0.3 * 38930, e.latest["atm"]
+
     # 2-2 中途啟動（10:30）：第一秒就有紀錄，權值股清單當場抓
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10, 30))
@@ -202,7 +209,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subs3 = []
     e3 = Engine(cfg3, Store(":memory:"), q, subs3.append, fetch_top=lambda: TOP)
     e3.tick(at(MON, 10))
-    assert len(subs3[-1]) == 151 + 44, len(subs3[-1])
+    assert len(subs3[-1]) == 156 + 44  # 156=精簡後151+日盤深度5, len(subs3[-1])
     assert e3.latest["pcr"]["volume"]["ratio"] == 2.0 and e3.latest["pcr"]["oi"]["ratio"] == 1.5
     r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research LIMIT 1").fetchone()
     assert r == (2.0, 1.5, 1100.0, 16500.0), r

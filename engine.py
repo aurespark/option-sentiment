@@ -118,7 +118,11 @@ class Engine:
 
     def _volatility(self, now):
         o = self.cfg["options"]
-        price, mode, wtext = target_price(self.contract, self.q.get(SPOT), self.q.get(self.fut_item), self.cfg["weights"], now)
+        # 夜盤與隔天 09:00 前現貨沒值：用最近一次記錄的加權收盤價當權重裡的現貨基準
+        spot = parse_number(self.q.get(SPOT))
+        if not spot:
+            spot = self.store.latest_daily("spot_close", now.date())
+        price, mode, wtext = target_price(self.contract, spot, self.q.get(self.fut_item), self.cfg["weights"], now)
         judge = round_to_strike(price, o["step"])
         custom = int(o.get("custom_atm") or 0) or judge
         key = (judge, custom)
