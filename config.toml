@@ -16,18 +16,20 @@ near = "01"         # Config!B5 近月
 far = "02"          # Config!B6 遠月
 
 [options]
-contract = "週三"   # Dashboard!L4：週三 / 週五
+auto = true         # 自動換約（預設開）：週三、週五兩契約同時收集，各自推導月份/代碼，
+                    # 結算日 13:45 後該契約自動滾下一個同星期契約；假日順延未處理
+contract = "週三"   # 手動覆寫用（auto=false 時的主要契約）；Dashboard!L4
 levels = 11         # Config!B16 每組檔數
 step = 50           # Config!B20 履約價間距
 custom_atm = 0      # Dashboard!K7 自定價平；0 = 跟判斷價平相同
 
-[options.wed]       # Config!B11:B12
+[options.wed]       # 手動覆寫用（auto=false）；Config!B11:B12
 month = "12"
-code = "4"
+code = "5"
 
-[options.fri]       # Config!B14:B15
+[options.fri]       # 手動覆寫用（auto=false）；Config!B14:B15
 month = "12"
-code = "X"
+code = "Y"
 
 # 價平權重表（現貨:期貨），星期一到星期五；v6.1 Option_data!O3:S4（週三）、O7:S8（週五）
 [weights.wed]

@@ -19,13 +19,18 @@ const ticker = computed(() => [
   ['台積電', fmt(q.value.tsmc)], ['台積電期', fmt(q.value.tsmc_futures)], ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc))],
   ['櫃買指數', fmt(q.value.otc)],
 ])
-// 目前在看的契約（自動換約時由後端算好）
-const legName = computed(() => {
-  const c = props.snap?.contracts
-  if (!c) return '--'
-  const leg = c.contract === '週五' ? c.fri : c.wed
-  return `${c.contract} TX${leg.code}N${leg.month}`
-})
+// 雙契約同時收集：兩 leg 並列關鍵數字
+const legName = (leg) => {
+  const c = props.snap?.contracts?.[leg]
+  return c ? `${c.contract} TX${c.code}N${c.month}` : '--'
+}
+const legRows = computed(() => ['wed', 'fri'].map((leg) => {
+  const l = props.snap?.legs?.[leg] ?? {}
+  const j = l.volatility?.[0] ?? {}
+  return { leg, name: legName(leg), expiry: l.info?.expiry ?? '--', judge: l.atm?.judge,
+    cp: j.cp_vol, skew: j.skew, spread: j.spread_atm, bal: j.balance?.price,
+    pcr: l.pcr?.enabled ? l.pcr.volume?.ratio : null }
+}))
 const bal = computed(() => judge.value?.balance)
 // 權值股買賣力道圓餅圖：買進 vs 賣出占比；紅漲綠跌，色值同 style.css --call/--put
 const weightedPie = computed(() => ({
@@ -37,8 +42,8 @@ const weightedPie = computed(() => ({
            { name: '賣出', value: w.value.sell ?? 0, itemStyle: { color: '#0e7c4a' } }] }],
 }))
 // 右下卡片一次只開一組，整頁才放得進一個畫面
-const PANELS = { detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
-const panel = ref('futures')
+const PANELS = { contracts: '雙契約', detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
+const panel = ref('contracts')
 // 兩組區塊轉成直的（列 = 指標、欄 = 區塊），塞得進側欄
 const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put 波動', 'put_vol'], ['C-P 波動', 'cp_vol', 1],
   ['價平 Call', 'atm_call_vol'], ['價平 Put', 'atm_put_vol'], ['開盤 Call', 'open_call_vol'], ['開盤 Put', 'open_put_vol'],
@@ -54,7 +59,7 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
       </div>
       <div v-if="snap?.contracts" class="stat contract">
         <p class="stat-label">選擇權契約<span v-if="snap.contracts.auto" class="badge badge-sm">自動換約</span></p>
-        <p class="stat-value">{{ legName }}</p>
+        <p class="stat-value">{{ legName('wed') }} ＋ {{ legName('fri') }}</p>
       </div>
     </section>
 
@@ -118,7 +123,25 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
           </div>
 
           <div class="side-scroll">
-            <dl v-if="panel === 'detail'" class="data-list">
+            <table v-if="panel === 'contracts'" class="table table-compact">
+              <thead><tr class="table-row"><th class="table-heading" scope="col">契約</th>
+                <th class="table-heading table-numeric" scope="col">判斷價平</th>
+                <th class="table-heading table-numeric" scope="col">C-P</th>
+                <th class="table-heading table-numeric" scope="col">Skew</th>
+                <th class="table-heading table-numeric" scope="col">平衡價</th>
+                <th class="table-heading table-numeric" scope="col">PCR量</th></tr></thead>
+              <tbody>
+                <tr class="table-row" v-for="r in legRows" :key="r.leg">
+                  <th class="table-cell table-primary" scope="row">{{ r.name }}<small> 到期 {{ r.expiry }}</small></th>
+                  <td class="table-cell table-numeric">{{ fmt(r.judge) }}</td>
+                  <td class="table-cell table-numeric" :class="signed(r.cp).cls">{{ signed(r.cp).text }}</td>
+                  <td class="table-cell table-numeric" :class="signed(r.skew).cls">{{ signed(r.skew).text }}</td>
+                  <td class="table-cell table-numeric">{{ fmt(r.bal) }}</td>
+                  <td class="table-cell table-numeric">{{ r.pcr == null ? '--' : fmt(r.pcr, 3) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <dl v-else-if="panel === 'detail'" class="data-list">
               <div class="data-list-item"><dt class="data-list-term">C、P 差距最小</dt><dd class="data-list-value">{{ bal ? `${fmt(bal.closest_strike)}（差 ${signed(bal.closest_diff).text}）` : '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">平衡價計入檔數</dt><dd class="data-list-value">{{ bal?.n ?? '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">開盤 Call / Put</dt><dd class="data-list-value">{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
@@ -147,7 +170,7 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
             </table>
 
             <table v-else-if="panel === 'futures'" class="table table-compact">
-              <caption class="more-note">{{ session(snap?.time) === 'night' ? '夜盤' : '日盤' }}・口差/筆差 = 委買 − 委賣・只有台指期近月訂成交量與委買賣深度，其餘只訂成交價，-- 為未訂閱</caption>
+              <caption class="more-note">{{ session(snap?.time) === 'night' ? '夜盤' : '日盤' }}・口差/筆差 = 委買 − 委賣・-- 為該時段無報價</caption>
               <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th>
                 <th class="table-heading table-numeric" scope="col">口差</th><th class="table-heading table-numeric" scope="col">筆差</th></tr></thead>
               <tbody>

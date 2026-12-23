@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS volatility(
     call_adv REAL, put_adv REAL, adv_diff REAL, valid_call INT, valid_put INT);
 CREATE INDEX IF NOT EXISTS ix_volatility_ts ON volatility(ts);
 CREATE TABLE IF NOT EXISTS vol_strike(
-    ts TEXT, offset INT, strike REAL, call_vol REAL, put_vol REAL, call_adv REAL, put_adv REAL);
+    ts TEXT, contract TEXT, offset INT, strike REAL, call_vol REAL, put_vol REAL, call_adv REAL, put_adv REAL);
 CREATE INDEX IF NOT EXISTS ix_vol_strike_ts ON vol_strike(ts);
 CREATE TABLE IF NOT EXISTS market(ts TEXT, spot REAL, futures REAL, target REAL);  -- 波動記錄時段每秒一列，驗證平衡價用
 CREATE INDEX IF NOT EXISTS ix_market_ts ON market(ts);
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS weighted(
     ts TEXT, seq INT, total_vol REAL, instant_vol REAL, amount REAL, buy REAL, sell REAL, diff REAL);
 CREATE INDEX IF NOT EXISTS ix_weighted_ts ON weighted(ts);
 CREATE TABLE IF NOT EXISTS weighted_list(date TEXT, rank INT, code TEXT, name TEXT, share REAL, PRIMARY KEY(date, rank));
-CREATE TABLE IF NOT EXISTS opening(date TEXT PRIMARY KEY, judge_call REAL, judge_put REAL, custom_call REAL, custom_put REAL);
+CREATE TABLE IF NOT EXISTS opening(date TEXT, contract TEXT, judge_call REAL, judge_put REAL, custom_call REAL, custom_put REAL, PRIMARY KEY(date, contract));
 CREATE TABLE IF NOT EXISTS daily(date TEXT, key TEXT, value REAL, PRIMARY KEY(date, key));
 CREATE TABLE IF NOT EXISTS log(ts TEXT, module TEXT, level TEXT, message TEXT);
 -- 研究用即時原始資料（驗證 skew/平衡價/價差假設；衍生表只有波動點數，無法重算或稽核報價品質）
@@ -47,6 +47,9 @@ _ADDED_COLUMNS = {
     "option_quote": ("call_volume", "put_volume", "call_oi", "put_oi"),
     "research": ("spread_atm", "spread_abs", "skew_norm", "pc_vol_ratio", "pc_oi_ratio",
                  "call_volume", "put_volume", "call_oi", "put_oi"),
+    # 雙契約（2026-12-23）：舊列 contract 為 NULL，查詢端把 NULL 當舊單契約資料
+    "vol_strike": (("contract", "TEXT"),),
+    "opening": (("contract", "TEXT"),),
 }
 # 欄位標題與 v6.1 匯出的 CSV 相同
 VOL_HEADER = ["時間", "契約", "區塊", "價平", "Call波動", "Put波動", "C-P波動", "價平Call波動", "價平Put波動",
@@ -64,8 +67,9 @@ class Store:
         for table, cols in _ADDED_COLUMNS.items():
             have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
             for col in cols:
-                if col not in have:
-                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} REAL")
+                name, typ = col if isinstance(col, tuple) else (col, "REAL")
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
         self.db.commit()
 
     def commit(self):
@@ -85,10 +89,13 @@ class Store:
             r.atm_call_vol, r.atm_put_vol, r.open_call_vol, r.open_put_vol,
             r.call_adv, r.put_adv, r.adv_diff, r.valid_call, r.valid_put))
 
-    def add_strikes(self, now, r):
-        """判斷價平區塊的每一檔（上下 N 檔）每秒一列。"""
-        self.db.executemany("INSERT INTO vol_strike VALUES(?,?,?,?,?,?,?)", [
-            (now.strftime(TS), d["offset"], d["strike"], d["call_vol"], d["put_vol"], d["call_adv"], d["put_adv"]) for d in r.strikes])
+    def add_strikes(self, now, contract, r):
+        """判斷價平區塊的每一檔（上下 N 檔）每秒一列，雙契約各寫一份。"""
+        self.db.executemany(
+            "INSERT INTO vol_strike(ts, contract, offset, strike, call_vol, put_vol, call_adv, put_adv) "
+            "VALUES(?,?,?,?,?,?,?,?)", [
+                (now.strftime(TS), contract, d["offset"], d["strike"], d["call_vol"], d["put_vol"],
+                 d["call_adv"], d["put_adv"]) for d in r.strikes])
 
     def add_market(self, now, spot, futures, target):
         self.db.execute("INSERT INTO market VALUES(?,?,?,?)", (now.strftime(TS), spot, futures, target))
@@ -133,12 +140,16 @@ class Store:
         return self.db.execute(
             "SELECT code, name, share FROM weighted_list WHERE date=(SELECT MAX(date) FROM weighted_list) ORDER BY rank").fetchall()
 
-    def get_opening(self, date):
-        row = self.db.execute("SELECT * FROM opening WHERE date=?", (date.isoformat(),)).fetchone()
-        return (date, *row[1:]) if row else None
+    def get_opening(self, date, contract):
+        row = self.db.execute(
+            "SELECT judge_call, judge_put, custom_call, custom_put FROM opening WHERE date=? AND contract=?",
+            (date.isoformat(), contract)).fetchone()
+        return (date, *row) if row else None
 
-    def save_opening(self, b):
-        self.db.execute("INSERT OR REPLACE INTO opening VALUES(?,?,?,?,?)", (b[0].isoformat(), *b[1:]))
+    def save_opening(self, b, contract):
+        self.db.execute(
+            "INSERT OR REPLACE INTO opening(date, contract, judge_call, judge_put, custom_call, custom_put) "
+            "VALUES(?,?,?,?,?,?)", (b[0].isoformat(), contract, *b[1:]))
 
     def set_daily(self, date, key, value):
         self.db.execute("INSERT OR REPLACE INTO daily VALUES(?,?,?)", (date.isoformat(), key, value))

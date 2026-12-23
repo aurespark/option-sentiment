@@ -32,7 +32,7 @@ def fake_quotes(spot, quotes=None):
               "FITXN12.TF-NWTotalAskSize": "280", "FITXN12.TF-NWTotalBidContract": "40",
               "FITXN12.TF-NWTotalAskContract": "38"})
     for k in range(int(spot) // 50 * 50 - 500, int(spot) // 50 * 50 + 550, 50):
-        for wk in ("4",):
+        for wk in ("2", "V"):  # 雙契約：12/7 週一 wed leg=12/9 code2、fri leg=12/11 codeV
             q[f"TX{wk}N12C{k}.TF-Bid"], q[f"TX{wk}N12C{k}.TF-Ask"] = str(max(1, spot - k + 100)), str(max(2, spot - k + 102))
             q[f"TX{wk}N12P{k}.TF-Bid"], q[f"TX{wk}N12P{k}.TF-Ask"] = str(max(1, k - spot + 100)), str(max(2, k - spot + 102))
             q[f"TX{wk}N12C{k}.TF-Price"] = q[f"TX{wk}N12C{k}.TF-Bid"]
@@ -75,13 +75,13 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # 記錄時段：波動 08:45–13:45、15:00–05:00；權值股 09:00–13:30
     e, _ = make(tmp, fake_quotes(38880))
-    for t, vol, w in [((8, 44, 59), 0, 0), ((8, 45), 2, 0), ((9, 0), 2, 1), ((13, 30), 2, 1), ((13, 30, 1), 2, 0),
-                      ((13, 45), 2, 0), ((13, 45, 1), 0, 0), ((14, 59, 59), 0, 0), ((15, 0), 2, 0), ((23, 59, 59), 2, 0)]:
+    for t, vol, w in [((8, 44, 59), 0, 0), ((8, 45), 4, 0), ((9, 0), 4, 1), ((13, 30), 4, 1), ((13, 30, 1), 4, 0),
+                      ((13, 45), 4, 0), ((13, 45, 1), 0, 0), ((14, 59, 59), 0, 0), ((15, 0), 4, 0), ((23, 59, 59), 4, 0)]:
         now = at(MON, *t)
         v0, w0 = count(e, "volatility"), count(e, "weighted")
         e.tick(now)
         assert (count(e, "volatility") - v0, count(e, "weighted") - w0) == (vol, w), (t, vol, w)
-    for t, vol in [((0, 0), 2), ((5, 0), 2), ((5, 0, 1), 0)]:
+    for t, vol in [((0, 0), 4), ((5, 0), 4), ((5, 0, 1), 0)]:
         v0 = count(e, "volatility")
         e.tick(at(MON + timedelta(days=1), *t))
         assert count(e, "volatility") - v0 == vol, t
@@ -96,9 +96,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # 2-2 中途啟動（10:30）：第一秒就有紀錄，權值股清單當場抓
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10, 30))
-    assert count(e, "volatility") == 2 and count(e, "weighted") == 1
-    assert "2330.TW-Bid" in subs[-1] and "TX4N12C38900.TF-Bid" in subs[-1]
-    vol = e.store.db.execute("SELECT block, atm, valid_call, valid_put, open_call FROM volatility").fetchall()
+    assert count(e, "volatility") == 4 and count(e, "weighted") == 1  # 雙契約×判斷/自定
+    assert "2330.TW-Bid" in subs[-1] and "TX2N12C38900.TF-Bid" in subs[-1] and "TXVN12C38950.TF-Bid" in subs[-1]
+    vol = e.store.db.execute("SELECT block, atm, valid_call, valid_put, open_call FROM volatility WHERE contract='週三'").fetchall()
     assert vol[0][:4] == ("判斷價平", 38900.0, 11, 11) and vol[0][4] > 0, vol  # 開盤基準已鎖
 
     # 2-4 價平跨檔只重掛一次（星期一盤中用現貨：38880→38900，38930→38950）
@@ -108,29 +108,30 @@ with tempfile.TemporaryDirectory() as tmp:
     n = len(subs)
     fake_quotes(38930, q)
     run(e, at(MON, 10, 0, 3), 5)
-    assert len(subs) == n + 1 and "TX4N12C38950.TF-Bid" in subs[-1] and "TX4N12C38650.TF-Bid" not in subs[-1]
-    assert e.opt_key == (38950, 38950)
+    assert len(subs) == n + 2 and "TX2N12C38950.TF-Bid" in subs[-1] and "TX2N12C38650.TF-Bid" not in subs[-1]
+    assert e.legs["wed"]["opt_key"] == (38950, 38950)
 
-    # 2-5 每秒寫入：60 秒 → 波動 120 列、權值股 60 列，序號連續
+    # 2-5 每秒寫入：60 秒 → 波動 240 列（雙契約）、權值股 60 列，序號連續
     e, _ = make(tmp, fake_quotes(38880))
     run(e, at(MON, 10), 60)
-    assert count(e, "volatility") == 120 and count(e, "weighted") == 60
+    assert count(e, "volatility") == 240 and count(e, "weighted") == 60
     assert [r[0] for r in e.store.db.execute("SELECT seq FROM weighted ORDER BY rowid")] == list(range(1, 61))
     w = e.store.db.execute("SELECT amount, buy, sell, diff FROM weighted LIMIT 1").fetchone()
     assert w[0] == 10 * 2 * 100 * 1000 and w[1] > 0 and w[2] == 0 and w[3] == w[1]
     # 研究資料：每秒 1 列 research + 11 列 option_quote 原始報價，期貨深度與 skew 有存
-    assert count(e, "research") == 60 and count(e, "option_quote") == 60 * 11
+    assert count(e, "research") == 120 and count(e, "option_quote") == 60 * 22  # 雙契約各一份
     r = e.store.db.execute("SELECT atm, futures, skew, fut_volume, fut_bid_size, weighted_diff "
-                           "FROM research ORDER BY rowid DESC LIMIT 1").fetchone()
+                           "FROM research WHERE contract='週三' ORDER BY rowid DESC LIMIT 1").fetchone()
     assert r[0] == 38900 and r[1] == 38930 and r[2] is not None and r[3] == 12345 and r[4] == 300 and r[5] > 0, r
     oq = e.store.db.execute("SELECT offset, strike, call_bid, call_price, put_ask FROM option_quote "
-                            "WHERE offset = 0 ORDER BY rowid DESC LIMIT 1").fetchone()
+                            "WHERE offset = 0 AND contract='週三' ORDER BY rowid DESC LIMIT 1").fetchone()
     assert oq[1] == 38900 and oq[2] is not None and oq[3] == oq[2] and oq[4] is not None, oq
 
     # 開盤基準：重啟同一天沿用 DB 裡的值
     e2 = Engine(e.cfg, e.store, fake_quotes(39500), lambda s: None)
     e2.tick(at(MON, 11))
-    opens = [r[0] for r in e.store.db.execute("SELECT open_call FROM volatility WHERE block='判斷價平' ORDER BY rowid")]
+    opens = [r[0] for r in e.store.db.execute(
+        "SELECT open_call FROM volatility WHERE block='判斷價平' AND contract='週三' ORDER BY rowid")]
     assert len(opens) == 61 and opens[-1] == opens[0], (opens[0], opens[-1])
 
     # 2-6 CSV：檔名、欄位、時間格式與 v6.1 相同，UTF-8 BOM
@@ -139,7 +140,7 @@ with tempfile.TemporaryDirectory() as tmp:
     raw = p.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
-    assert rows[0][:4] == ["時間", "契約", "區塊", "價平"] and len(rows[0]) == 16 and len(rows) == 1 + 122
+    assert rows[0][:4] == ["時間", "契約", "區塊", "價平"] and len(rows[0]) == 16 and len(rows) == 1 + 244
     assert rows[1][0] == "2026/12/07 10:00:00" and rows[1][2] == "判斷價平"
     wrows = list(csv.reader((Path(tmp) / "csv" / "Weighted_stock_20261207_Day.csv").read_text(encoding="utf-8-sig").splitlines()))
     assert wrows[0][-1] == "秒Key" and wrows[1][-1] == "20261207100000" and len(wrows) == 1 + 61
@@ -163,7 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for i, (item, v) in enumerate(sorted(fake_quotes(38880).items())):
             w.writerow([(t0 + timedelta(milliseconds=5 * i)).isoformat(timespec="milliseconds"), item, v])
         for s in range(1, 30):
-            w.writerow([(t0 + timedelta(seconds=s, milliseconds=300)).isoformat(timespec="milliseconds"), "TX4N12C38900.TF-Bid", str(80 + s)])
+            w.writerow([(t0 + timedelta(seconds=s, milliseconds=300)).isoformat(timespec="milliseconds"), "TX2N12C38900.TF-Bid", str(80 + s)])
 
     def replay():
         st = Store(":memory:")
@@ -176,24 +177,24 @@ with tempfile.TemporaryDirectory() as tmp:
     adv = [r[11] for r in a[0] if r[2] == "判斷價平"]
     assert any(x == 1.0 for x in adv)  # Call 委買每秒 +1 → 進退 +1
 
-    # 期貨 28 列全訂 Price+量+深度（2026-12-23 均要看全部列的量/口差/筆差）；
-    # 總訂閱（判斷=自定價平）330，自定價平不同時 396（含 PCR 44）
+    # 期貨 28 列全訂 Price+量+深度；雙契約同時收集：
+    # 總訂閱（判斷=自定價平）440，自定價平不同時 572（含 PCR 雙契約 88）
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10))
     items = subs[-1]
-    assert len(items) == 330, len(items)
+    assert len(items) == 440, len(items)
     assert "FITXN12.TF-TotalVolume" in items and "FITXN12.TF-NWTotalBidSize" in items
     assert "FITX12.TF-TotalVolume" in items and "FITX12.TF-NWTotalBidContract" in items  # 日盤近月也要量與深度
     assert "FICDFN01.TF-Price" in items and "FICDF01.TF-TotalVolume" in items  # 其他商品日盤也要量
     assert "FIQFFN01.TF-NWTotalAskSize" in items and "FITF01.TF-NWTotalBidContract" in items  # 夜盤/遠月深度
     assert not any("-Name" in i or "Each" in i for i in items)
-    assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
+    assert "TX2N12C38900.TF-Price" in items and "TXVN12P38950.TF-Ask" in items  # 雙契約 Bid/Price/Ask 保留
     assert any("-OI" in i for i in items)  # PCR 已開啟，訂量/OI
     cfg2 = copy.deepcopy(e.cfg)
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
     e2.tick(at(MON, 10))
-    assert len(subs[-1]) == 396, len(subs[-1])
+    assert len(subs[-1]) == 572, len(subs[-1])
     # research 存 spread_atm/skew_norm；PCR 已開啟但假報價無量/OI，ratio 為 None
     r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
@@ -202,21 +203,42 @@ with tempfile.TemporaryDirectory() as tmp:
     # PCR 開關開：多訂 44 個 item（判斷價平 11 檔×Call/Put×TotalVolume/OI），
     # 計算/儲存正確；自定區塊不訂量/OI
     q = fake_quotes(38880)
-    for k in range(38650, 39151, 50):
-        q[f"TX4N12C{k}.TF-TotalVolume"], q[f"TX4N12P{k}.TF-TotalVolume"] = "100", "200"
-        q[f"TX4N12C{k}.TF-OI"], q[f"TX4N12P{k}.TF-OI"] = "1000", "1500"
+    for wk in ("2", "V"):
+        for k in range(38650, 39201, 50):
+            q[f"TX{wk}N12C{k}.TF-TotalVolume"], q[f"TX{wk}N12P{k}.TF-TotalVolume"] = "100", "200"
+            q[f"TX{wk}N12C{k}.TF-OI"], q[f"TX{wk}N12P{k}.TF-OI"] = "1000", "1500"
     cfg3 = copy.deepcopy(CFG)
     cfg3["research"]["pcr_enabled"] = True
     cfg3["paths"] = {"db": ":memory:", "csv_dir": str(Path(tmp) / "csv")}
     subs3 = []
     e3 = Engine(cfg3, Store(":memory:"), q, subs3.append, fetch_top=lambda: TOP)
     e3.tick(at(MON, 10))
-    assert len(subs3[-1]) == 286 + 44  # 286=期貨全深度後、未含 PCR, len(subs3[-1])
+    assert len(subs3[-1]) == 440, len(subs3[-1])  # 雙契約含 PCR 88
     assert e3.latest["pcr"]["volume"]["ratio"] == 2.0 and e3.latest["pcr"]["oi"]["ratio"] == 1.5
-    r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research LIMIT 1").fetchone()
+    r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research "
+                            "WHERE contract='週三' LIMIT 1").fetchone()
     assert r == (2.0, 1.5, 1100.0, 16500.0), r
-    oq = e3.store.db.execute("SELECT call_volume, put_volume, call_oi, put_oi FROM option_quote WHERE offset=0").fetchone()
+    oq = e3.store.db.execute("SELECT call_volume, put_volume, call_oi, put_oi FROM option_quote "
+                             "WHERE offset=0 AND contract='週五'").fetchone()
     assert oq == (100.0, 200.0, 1000.0, 1500.0), oq
+
+    # 雙契約換約只滾該 leg：12/23 週三結算 13:45 wed 滾 12/30 code5、fri 仍 12/25 Y
+    q = fake_quotes(38880)
+    for wk in ("4", "Y", "5"):
+        for k in range(38350, 39451, 50):
+            q[f"TX{wk}N12C{k}.TF-Bid"], q[f"TX{wk}N12C{k}.TF-Ask"] = "100", "102"
+            q[f"TX{wk}N12P{k}.TF-Bid"], q[f"TX{wk}N12P{k}.TF-Ask"] = "100", "102"
+            q[f"TX{wk}N12C{k}.TF-Price"] = q[f"TX{wk}N12P{k}.TF-Price"] = "100"
+    e, subs = make(tmp, q)
+    wed = datetime(2026, 12, 23)
+    e.tick(at(wed, 13, 44))
+    assert e.legs["wed"]["info"]["code"] == "4" and e.legs["fri"]["info"]["code"] == "Y"
+    e.tick(at(wed, 13, 45))
+    assert e.legs["wed"]["info"]["expiry"] == "2026-12-30" and e.legs["wed"]["info"]["code"] == "5"
+    assert e.legs["fri"]["info"]["expiry"] == "2026-12-25" and e.legs["fri"]["info"]["code"] == "Y"
+    assert any("TX5N12" in i for i in subs[-1]) and not any("TX4N12" in i for i in subs[-1])
+    assert count(e, "log", "module='contract'") == 1
+    assert {r[0] for r in e.store.db.execute("SELECT DISTINCT contract FROM research")} == {"週三", "週五"}
 
     # 每日研究資料 zip：檔名含日盤日期、內容列數、BOM；補跑不重複、重複執行覆寫同名
     e, _ = make(tmp, fake_quotes(38880))
@@ -230,8 +252,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert z.namelist() == ["research.csv", "option_quote.csv"]
         research_csv = z.read("research.csv")
         assert research_csv.startswith(b"\xef\xbb\xbf")
-        assert research_csv.decode("utf-8-sig").count("\n") == 1 + 8
-        assert z.read("option_quote.csv").decode("utf-8-sig").count("\n") == 1 + 8 * 11
+        assert research_csv.decode("utf-8-sig").count("\n") == 1 + 16  # 雙契約每秒 2 列
+        assert z.read("option_quote.csv").decode("utf-8-sig").count("\n") == 1 + 8 * 22
     e.task_export_research(at(tue, 5, 40))   # 重複執行：覆寫同名、不多產生
     assert [p.name for p in zpath.parent.iterdir()] == ["research-2026-12-07.zip"]
     # 中途啟動補跑：刪掉檔案後週四才啟動，仍補出週一那份；沒資料的日子不產生

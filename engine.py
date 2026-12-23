@@ -7,7 +7,8 @@ Engine 不碰 DDE 與系統時間：quotes 由外部更新、時間由 tick(now)
 from datetime import time, timedelta
 from pathlib import Path
 
-from calc.atm import is_friday_contract, option_symbol, strike_ladder, target_price
+from calc.atm import option_symbol, strike_ladder, target_price
+from calc.contract import LEGS, resolve_contracts
 from calc.common import parse_number, round_to_strike
 from calc.volatility import apply_opening, balance, calc_block, pc_ratio, skew, skew_norm, spread_atm
 from calc.weighted import totals
@@ -49,22 +50,25 @@ class Engine:
         self.store, self.q, self.subscribe, self.fetch_top = store, quotes, subscribe, fetch_top
         self.done = set()
         self.errors = {}
-        self.baseline = None
         self.seq_date, self.seq = None, 0
         self.stocks = [tuple(s) for s in store.latest_list()]
         self.latest = {}  # 給 API：最近一次計算結果
         self.pending_cfg = None  # API 執行緒放新設定，下一個 tick 由本執行緒套用
+        # 雙契約同時收集：每 leg 各自的契約/區塊/快照/開盤基準
+        self.legs = {leg: {"info": None, "blocks": {}, "snaps": {}, "opt_key": None,
+                           "baseline": None, "items": set()} for leg in LEGS}
         self.reconfigure(cfg)
 
     def reconfigure(self, cfg):
         self.cfg = cfg
-        self.contract = cfg["options"]["contract"]
-        self.leg = cfg["options"]["fri" if is_friday_contract(self.contract) else "wed"]
         self.fut_item = f"FITXN{cfg['futures']['near']}.TF-Price"
         self.csv_dir = Path(cfg["paths"]["csv_dir"])
         self.export_dir = Path(cfg["paths"].get("export_dir") or self.csv_dir.parent / "export")
         self.pcr_enabled = bool(cfg.get("research", {}).get("pcr_enabled", False))
-        self.opt_key, self.blocks, self.snaps, self.opt_items = None, {}, {}, set()  # 下一秒重掛選擇權
+        for st in self.legs.values():  # 下一秒重掛選擇權，舊報價不要留著誤用
+            for item in st["items"]:
+                self.q.pop(item, None)
+            st.update(blocks={}, snaps={}, opt_key=None, items=set())
         self._resubscribe()
 
     # ---- 訂閱 ----
@@ -78,8 +82,34 @@ class Engine:
         items |= {f"{code}.TW-{fld}" for code, _, _ in self.stocks for fld in STOCK_FIELDS}
         return items
 
+    @property
+    def opt_items(self):
+        return set().union(*(st["items"] for st in self.legs.values()))
+
     def _resubscribe(self):
         self.subscribe(self.base_items() | self.opt_items)
+
+    def _check_contract(self, now):
+        """自動換約（雙 leg）：結算日 13:45 起該 leg 滾下一個同星期契約，
+        另一 leg 不受影響。換約的 leg 清舊報價/區塊/開盤基準並重新訂閱。"""
+        infos = resolve_contracts(self.cfg["options"], now)
+        changed = False
+        for leg in LEGS:
+            st, info = self.legs[leg], infos[leg]
+            if info == st["info"]:
+                continue
+            old = st["info"]
+            for item in st["items"]:
+                self.q.pop(item, None)
+            st.update(info=info, blocks={}, snaps={}, opt_key=None, baseline=None, items=set())
+            changed = True
+            if old is not None:
+                self.store.log("contract", "INFO",
+                               f"換約：{old['contract']} TX{old['code']}N{old['month']}（到期 {old['expiry']}）"
+                               f" → {info['contract']} TX{info['code']}N{info['month']}（到期 {info['expiry']}）", now)
+        self.latest["contracts"] = {"auto": infos["wed"]["auto"], **infos}
+        if changed:
+            self._resubscribe()
 
     # ---- 每秒 ----
     def tick(self, now):
@@ -87,6 +117,7 @@ class Engine:
             cfg, self.pending_cfg = self.pending_cfg, None
             self.reconfigure(cfg)
             self.store.log("config", "INFO", "已套用新設定", now)
+        self._guard("contract", self._check_contract, now)
         for at, name in TASKS:
             if now.time() >= at and (now.date(), name) not in self.done:
                 self.done.add((now.date(), name))
@@ -108,79 +139,93 @@ class Engine:
                 self.errors[module] = msg
                 self.store.log(module, "ERROR", msg, now)
 
-    def sym(self, cp, k, field):
-        return f"{option_symbol(self.leg['code'], self.leg['month'], cp, k)}-{field}"
+    def sym(self, leg, cp, k, field):
+        info = self.legs[leg]["info"]
+        return f"{option_symbol(info['code'], info['month'], cp, k)}-{field}"
 
     def _volatility(self, now):
+        """雙契約同時算：每 leg 各有判斷價平（權重表分週三/週五）與自定價平
+        （自定值兩邊共用設定，0 = 跟各自判斷價平）。資料每契約各寫一份。"""
         o = self.cfg["options"]
         # 夜盤與隔天 09:00 前現貨沒值：用最近一次記錄的加權收盤價當權重裡的現貨基準
         spot = parse_number(self.q.get(SPOT))
         if not spot:
             spot = self.store.latest_daily("spot_close", now.date())
-        price, mode, wtext = target_price(self.contract, spot, self.q.get(self.fut_item), self.cfg["weights"], now)
-        judge = round_to_strike(price, o["step"])
-        custom = int(o.get("custom_atm") or 0) or judge
-        key = (judge, custom)
-        if key != self.opt_key:  # 價平改變：重掛選擇權報價並清掉上一秒快照（VBA UpdateOptionQuotes + ResetVolatilitySnapshots）
-            self.opt_key, self.snaps = key, {}
-            self.blocks = {BLOCKS[0]: strike_ladder(judge, o["step"], o["levels"]),
-                           BLOCKS[1]: strike_ladder(custom, o["step"], o["levels"])}
-            self.opt_items = {self.sym(cp, k, f) for ks in self.blocks.values() for k in ks for cp in "CP" for f in OPT_FIELDS}
-            if self.pcr_enabled:  # PCR 只算判斷價平上下檔，不為自定區塊多訂量/OI
-                self.opt_items |= {self.sym(cp, k, f) for k in self.blocks[BLOCKS[0]]
-                                   for cp in "CP" for f in PCR_FIELDS}
-            self._resubscribe()
-            self.store.log("options", "INFO", f"掛載選擇權：{mode} {wtext} 目標價 {price:.2f}，判斷價平 {judge}，自定價平 {custom}", now)
-
-        res = {}
-        for name, ks in self.blocks.items():
-            rows = [(k, self.q.get(self.sym("C", k, "Bid")), self.q.get(self.sym("C", k, "Ask")),
-                     self.q.get(self.sym("P", k, "Bid")), self.q.get(self.sym("P", k, "Ask"))) for k in ks]
-            res[name], self.snaps[name] = calc_block(name, rows, self.snaps.get(name))
-        judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
-        judge_r.balance = balance(judge_r, o["step"])
-        judge_r.skew = skew(judge_r)
-        judge_r.spread_atm = spread_atm(judge_r)
-        judge_r.skew_norm = skew_norm(judge_r)
-
-        if not (self.baseline and self.baseline[0] == now.date()):  # 重啟時沿用 DB 裡今天的開盤基準
-            self.baseline = self.store.get_opening(now.date()) or self.baseline
-        new = apply_opening(self.baseline, now, judge_r, custom_r)
-        if new != self.baseline:
-            self.store.save_opening(new)
-            self.baseline = new
-
-        for r in (judge_r, custom_r):
-            self.store.add_vol(now, self.contract, r)
-        self.store.add_strikes(now, judge_r)
         spot_v, fut_v = parse_number(self.q.get(SPOT)), parse_number(self.q.get(self.fut_item))
-        self.store.add_market(now, spot_v, fut_v, price)
-        pcr = None
-        if self.pcr_enabled:
-            ks = self.blocks[BLOCKS[0]]
-            pcr = {"volume": pc_ratio([parse_number(self.q.get(self.sym("C", k, "TotalVolume"))) for k in ks],
-                                      [parse_number(self.q.get(self.sym("P", k, "TotalVolume"))) for k in ks]),
-                   "oi": pc_ratio([parse_number(self.q.get(self.sym("C", k, "OI"))) for k in ks],
-                                  [parse_number(self.q.get(self.sym("P", k, "OI"))) for k in ks])}
-        if self.cfg.get("research", {}).get("enabled", True):
-            # 研究用原始資料：選擇權 Bid/Price/Ask + 每秒研究快照；PCR 開關開時
-            # 另存各檔 TotalVolume/OI。量約 option_quote 11 列/秒。
-            half = o["levels"] // 2
-            raw = []
-            for i, k in enumerate(self.blocks[BLOCKS[0]]):
-                quote = [parse_number(self.q.get(self.sym(cp, k, f))) for cp in "CP" for f in OPT_FIELDS]
-                vols = [parse_number(self.q.get(self.sym(cp, k, f))) if self.pcr_enabled else None
-                        for f in PCR_FIELDS for cp in "CP"]  # call_volume, put_volume, call_oi, put_oi
-                raw.append((i - half, k, *quote, *vols))
-            self.store.add_option_quotes(now, self.contract, raw)
-            fut = self.fut_item.rsplit("-", 1)[0]
-            depth = [parse_number(self.q.get(f"{fut}-{f}")) for f in
-                     ("TotalVolume", "NWTotalBidSize", "NWTotalAskSize", "NWTotalBidContract", "NWTotalAskContract")]
-            self.store.add_research(now, self.contract, judge, spot_v, fut_v, price, judge_r,
-                                    *depth, self.latest.get("weighted"), pcr=pcr)
-        self.latest.update(time=now, atm=dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
-                           volatility=(judge_r, custom_r),
-                           pcr={"enabled": self.pcr_enabled, **(pcr or {})})
+        fut = self.fut_item.rsplit("-", 1)[0]
+        depth = [parse_number(self.q.get(f"{fut}-{f}")) for f in
+                 ("TotalVolume", "NWTotalBidSize", "NWTotalAskSize", "NWTotalBidContract", "NWTotalAskContract")]
+        legs_latest, primary = {}, None
+        for leg in LEGS:
+            st, info = self.legs[leg], self.legs[leg]["info"]
+            price, mode, wtext = target_price(info["contract"], spot, self.q.get(self.fut_item),
+                                              self.cfg["weights"], now)
+            judge = round_to_strike(price, o["step"])
+            custom = int(o.get("custom_atm") or 0) or judge
+            if (judge, custom) != st["opt_key"]:  # 價平改變：重掛該 leg 報價並清快照
+                st["opt_key"], st["snaps"] = (judge, custom), {}
+                st["blocks"] = {BLOCKS[0]: strike_ladder(judge, o["step"], o["levels"]),
+                                BLOCKS[1]: strike_ladder(custom, o["step"], o["levels"])}
+                st["items"] = {self.sym(leg, cp, k, f) for ks in st["blocks"].values()
+                               for k in ks for cp in "CP" for f in OPT_FIELDS}
+                if self.pcr_enabled:  # PCR 只算判斷價平上下檔，不為自定區塊多訂量/OI
+                    st["items"] |= {self.sym(leg, cp, k, f) for k in st["blocks"][BLOCKS[0]]
+                                    for cp in "CP" for f in PCR_FIELDS}
+                self._resubscribe()
+                self.store.log("options", "INFO",
+                               f"掛載選擇權 {info['contract']} TX{info['code']}N{info['month']}："
+                               f"{mode} {wtext} 目標價 {price:.2f}，判斷價平 {judge}，自定價平 {custom}", now)
+            res = {}
+            for name, ks in st["blocks"].items():
+                rows = [(k, self.q.get(self.sym(leg, "C", k, "Bid")), self.q.get(self.sym(leg, "C", k, "Ask")),
+                         self.q.get(self.sym(leg, "P", k, "Bid")), self.q.get(self.sym(leg, "P", k, "Ask")))
+                        for k in ks]
+                res[name], st["snaps"][name] = calc_block(name, rows, st["snaps"].get(name))
+            judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
+            judge_r.balance = balance(judge_r, o["step"])
+            judge_r.skew = skew(judge_r)
+            judge_r.spread_atm = spread_atm(judge_r)
+            judge_r.skew_norm = skew_norm(judge_r)
+            if not (st["baseline"] and st["baseline"][0] == now.date()):  # 重啟沿用 DB 今天該契約開盤基準
+                st["baseline"] = self.store.get_opening(now.date(), info["contract"]) or st["baseline"]
+            new = apply_opening(st["baseline"], now, judge_r, custom_r)
+            if new != st["baseline"]:
+                self.store.save_opening(new, info["contract"])
+                st["baseline"] = new
+            for r in (judge_r, custom_r):
+                self.store.add_vol(now, info["contract"], r)
+            self.store.add_strikes(now, info["contract"], judge_r)
+            pcr = None
+            if self.pcr_enabled:
+                ks = st["blocks"][BLOCKS[0]]
+                pcr = {"volume": pc_ratio([parse_number(self.q.get(self.sym(leg, "C", k, "TotalVolume"))) for k in ks],
+                                          [parse_number(self.q.get(self.sym(leg, "P", k, "TotalVolume"))) for k in ks]),
+                       "oi": pc_ratio([parse_number(self.q.get(self.sym(leg, "C", k, "OI"))) for k in ks],
+                                      [parse_number(self.q.get(self.sym(leg, "P", k, "OI"))) for k in ks])}
+            if self.cfg.get("research", {}).get("enabled", True):
+                # 研究原始資料雙契約各一份：option_quote 22 列/秒、research 2 列/秒（contract 欄分）
+                half = o["levels"] // 2
+                raw = []
+                for i, k in enumerate(st["blocks"][BLOCKS[0]]):
+                    quote = [parse_number(self.q.get(self.sym(leg, cp, k, f))) for cp in "CP" for f in OPT_FIELDS]
+                    vols = [parse_number(self.q.get(self.sym(leg, cp, k, f))) if self.pcr_enabled else None
+                            for f in PCR_FIELDS for cp in "CP"]  # call_volume, put_volume, call_oi, put_oi
+                    raw.append((i - half, k, *quote, *vols))
+                self.store.add_option_quotes(now, info["contract"], raw)
+                self.store.add_research(now, info["contract"], judge, spot_v, fut_v, price, judge_r,
+                                        *depth, self.latest.get("weighted"), pcr=pcr)
+            legs_latest[leg] = {"info": info,
+                                "atm": dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
+                                "volatility": (judge_r, custom_r),
+                                "pcr": {"enabled": self.pcr_enabled, **(pcr or {})}}
+            if primary is None or info["expiry"] < legs_latest[primary]["info"]["expiry"]:
+                primary = leg
+        # market 每秒一列：target 用最近到期 leg 的目標價（research 各 leg 有自己的 target）
+        self.store.add_market(now, spot_v, fut_v, legs_latest[primary]["atm"]["price"])
+        self.latest.update(time=now, legs=legs_latest, primary=primary,
+                           atm=legs_latest[primary]["atm"],
+                           volatility=legs_latest[primary]["volatility"],
+                           pcr=legs_latest[primary]["pcr"])
 
     def _weighted(self, now):
         if not self.stocks:

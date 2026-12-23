@@ -5,6 +5,7 @@ from itertools import groupby
 from statistics import median
 
 from .common import parse_number
+from .contract import is_expiry_day
 
 
 def _mean(xs):
@@ -187,10 +188,11 @@ def spread_stats(rows):
 def is_expiry_proxy(contract, t):
     """到期日 proxy：週三契約×星期三、週五契約×星期五。
 
-    # shortcut: research 只存契約文字、沒存到期日，假日順延/換約日這個 proxy
-    # 會錯位，須人工核對；週契約結算價決定區間規則未查證前不寫死時間，
+    # shortcut: research 只存契約文字、沒存到期日，假日順延這個 proxy 會錯位，
+    # 須人工核對；自動換約後結算日 13:45 起 contract 已是下一個契約，
+    # 下午列自然算非到期。週契約結算價決定區間規則未查證前不寫死時間，
     # 所以只分到期日 vs 非到期日、不分結算區間前後。"""
-    return (contract == "週三" and t.weekday() == 2) or (contract == "週五" and t.weekday() == 4)
+    return is_expiry_day(contract, t.date())
 
 
 def pinning_stats(rows, step=50):

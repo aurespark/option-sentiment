@@ -1,11 +1,16 @@
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Chart from '../Chart.vue'
 import { fmt } from '../format.js'
 import Ladder from '../Ladder.vue'
 
 const props = defineProps({ snap: Object })
-const judge = computed(() => props.snap?.volatility?.[0])
+const leg = ref('wed')  // 雙契約切換：週三/週五各看各的走勢與微笑
+const judge = computed(() => props.snap?.legs?.[leg.value]?.volatility?.[0] ?? props.snap?.volatility?.[0])
+const legLabel = (l) => {
+  const c = props.snap?.contracts?.[l]
+  return c ? `${c.contract} TX${c.code}N${c.month}` : l
+}
 const label = (o) => (o === 0 ? '價平' : o > 0 ? `+${o}` : `${o}`)
 
 // 走勢：每 10 秒重抓近 2 小時的 10 秒平均（不在前端累積，4-3）
@@ -18,8 +23,9 @@ const smile = ref(null)
 const error = ref('')
 async function load() {
   // allSettled：單一端點失敗只少那一塊，不拖垮整頁（IV 微笑曾因端點 500 整頁走勢消失）
+  const q = `?contract=${encodeURIComponent(leg.value === 'fri' ? '週五' : '週三')}`
   const urls = ['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew',
-    '/api/volatility/spread', '/api/research/pinning', '/api/volatility/smile']
+    '/api/volatility/spread', '/api/research/pinning', '/api/volatility/smile'].map((u) => u + q)
   const refs = [hist, bal, skew, spread, pinning, smile]
   const results = await Promise.allSettled(urls.map(async (u) => {
     const r = await fetch(u)
@@ -34,6 +40,7 @@ async function load() {
   error.value = failed.length ? `部分走勢讀取失敗：${failed.join('、')}` : ''
 }
 load()
+watch(leg, load)
 const timer = setInterval(load, 10000)
 onBeforeUnmount(() => clearInterval(timer))
 
@@ -206,6 +213,10 @@ const smileOption = computed(() => {
   <div class="fit fit-strikes">
     <section class="area-ladder" aria-labelledby="h-live">
       <h2 id="h-live">判斷價平上下 5 檔<small>即時</small></h2>
+      <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇契約">
+        <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
+          <input v-model="leg" class="segmented-input" type="radio" name="leg" :value="l" />{{ legLabel(l) }}</label>
+      </div>
       <div class="fill-scroll"><Ladder :block="judge" /></div>
     </section>
 

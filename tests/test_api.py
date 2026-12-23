@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from api import create_app, ensure_port_free
+from api import create_app, ensure_port_free, pick_host
 from engine import Engine
 from store import Store
 from tests.test_engine import CFG, MON, TOP, at, fake_quotes, run
@@ -40,48 +40,50 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [v["block"] for v in s["volatility"]] == ["判斷價平", "自定價平"] and s["weighted"]["buy"] > 0
     assert len(s["options"]["判斷價平"]) == 11 and s["options"]["判斷價平"][5]["strike"] == 38900
     assert len(s["buysell"]) == 28 and s["quotes"]["spot"] == 38880
+    assert s["contracts"]["wed"]["code"] == "2" and s["contracts"]["fri"]["code"] == "V" and s["contracts"]["auto"] is True
+    assert s["legs"]["fri"]["atm"]["judge"] == 38950 and len(s["legs"]["fri"]["options"]["判斷價平"]) == 11
     v = c.get("/api/volatility", params={**day, "block": "判斷價平"}).json()
-    assert len(v["rows"]) == 30 and len(v["columns"]) == len(v["rows"][0]) == 16
+    assert len(v["rows"]) == 120  # 雙契約×判斷/自定×30 秒 and len(v["columns"]) == len(v["rows"][0]) == 16
     assert len(c.get("/api/volatility/10s", params=day).json()["rows"]) == 3
     assert len(c.get("/api/weighted", params=day).json()["rows"]) == 30
-    st = c.get("/api/volatility/strikes", params=day).json()
+    st = c.get("/api/volatility/strikes", params={**day, "contract": "週三"}).json()
     assert len(st["rows"]) == 3 * 11 and st["rows"][5][:3] == ["2026-12-07 10:00:00", 0, 38900.0], st["rows"][5]
     assert len(s["volatility"][0]["strikes"]) == 11 and s["volatility"][0]["strikes"][5]["offset"] == 0
     assert s["volatility"][0]["balance"]["n"] == 11 and s["volatility"][1]["balance"] is None  # 只算判斷價平
-    bal = c.get("/api/volatility/balance", params=day).json()
+    bal = c.get("/api/volatility/balance", params={**day, "contract": "週三"}).json()
     assert bal["columns"][-1] == "futures" and len(bal["rows"]) == 3, bal
     t, atm, price, strike, closest, fut = bal["rows"][0]
     assert (t, atm, strike, fut) == ("2026-12-07 10:00:00", 38900.0, round(price / 50) * 50, 38930.0), bal["rows"][0]
     assert isinstance(s["volatility"][0]["skew"], float) and s["volatility"][1]["skew"] is None  # 只算判斷價平
     assert isinstance(s["volatility"][0]["spread_atm"], float) and isinstance(s["volatility"][0]["skew_norm"], float)
-    assert s["volatility"][1]["spread_atm"] is None and s["pcr"] == {"enabled": False}  # PCR 預設關
+    assert s["volatility"][1]["spread_atm"] is None and s["pcr"]["enabled"] is True
     # 精簡訂閱：期貨顯示只有台指期近月有量/深度，其餘只有成交價、未訂閱欄位為 None
     bs = {r["symbol"]: r for r in s["buysell"]}
     assert bs["FITXN12.TF"]["volume"] == 12345 and bs["FITXN12.TF"]["diff_size"] == 20
     assert bs["FITX12.TF"]["volume"] is None and bs["FITX12.TF"]["diff_size"] is None
     assert "name" not in bs["FITXN12.TF"] and "avg_bid" not in bs["FITXN12.TF"]
-    sk = c.get("/api/volatility/skew", params=day).json()
+    sk = c.get("/api/volatility/skew", params={**day, "contract": "週三"}).json()
     assert sk["columns"] == ["time", "skew", "dskew15", "futures", "dfut15", "skew_norm", "dskew_norm15"] and len(sk["rows"]) == 3, sk
     assert sk["rows"][0][1] is not None and sk["rows"][0][2] is None  # 還沒有 15 分鐘前
     assert sk["rows"][0][5] is not None and set(sk["stats_norm"]["groups"]) == {"demand", "info", "other"}
     assert set(sk["stats"]["groups"]) == {"demand", "info", "other"}
-    sp = c.get("/api/volatility/spread", params=day).json()
+    sp = c.get("/api/volatility/spread", params={**day, "contract": "週三"}).json()
     assert sp["columns"] == ["time", "spread_atm", "spread_abs", "futures"] and len(sp["rows"]) == 3, sp
     assert sp["rows"][0][2] == abs(sp["rows"][0][1]) and set(sp["stats"]["groups"]) == {"pos", "neg", "extreme", "middle"}
     pn = c.get("/api/research/pinning", params=day).json()
-    assert pn["rows"] == 1 and pn["stats"]["dist"]["non_expiry"]["n"] == 1, pn  # 週一非到期、每分鐘一筆
+    assert pn["rows"] == 2 and pn["stats"]["dist"]["non_expiry"]["n"] == 2, pn  # 雙契約每分鐘各一筆
     assert pn["stats"]["dist"]["expiry"]["n"] == 0 and "0-25" in pn["stats"]["balance"]["expiry"]
     assert c.get("/api/research/pinning", params={"start": "2026-11-01T00:00:00", "end": "2026-12-07T10:00:00"}).status_code == 400
     pcr = c.get("/api/research/pcr", params=day).json()
-    assert pcr["enabled"] is False and len(pcr["rows"]) == 3 and pcr["rows"][0][1] is None, pcr
+    assert pcr["enabled"] is True and len(pcr["rows"]) == 3 and pcr["rows"][0][1] is None, pcr
     rs = c.get("/api/research/status", params=day).json()
-    assert rs["research_rows"] == 30 and rs["option_quote_rows"] == 30 * 11 and rs["skew_rows"] == 30, rs
-    assert rs["fut_depth_rows"] == 30 and rs["call_bid_rows"] == 30 * 11, rs
-    assert rs["spread_rows"] == 30 and rs["skew_norm_rows"] == 30 and rs["pc_vol_rows"] == 0, rs
+    assert rs["research_rows"] == 60 and rs["option_quote_rows"] == 30 * 22 and rs["skew_rows"] == 60, rs
+    assert rs["fut_depth_rows"] == 60 and rs["call_bid_rows"] == 30 * 22, rs
+    assert rs["spread_rows"] == 60 and rs["skew_norm_rows"] == 60 and rs["pc_vol_rows"] == 0, rs
     exp = c.get("/api/research/export", params=day)
-    assert exp.status_code == 200 and exp.text.startswith("\ufeffts,contract,atm") and exp.text.count("\n") == 30, exp.text[:80]
+    assert exp.status_code == 200 and exp.text.startswith("\ufeffts,contract,atm") and exp.text.count("\n") == 60, exp.text[:80]
     exp2 = c.get("/api/research/export", params={**day, "table": "option_quote"})
-    assert exp2.text.count("\n") == 30 * 11 and "call_bid" in exp2.text.splitlines()[0]
+    assert exp2.text.count("\n") == 30 * 22 and "call_bid" in exp2.text.splitlines()[0]
     assert c.get("/api/research/export", params={**day, "table": "log"}).status_code == 422
     m = c.get("/api/weighted/macd", params=day).json()
     assert len(m["rows"]) == 1 and m["columns"][-1] == "signal"
@@ -115,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert c.put("/api/config", json=new).json()["options"]["custom_atm"] == 39500
     assert json.loads(Path(cfg["paths"]["settings"]).read_text(encoding="utf-8"))["options"]["custom_atm"] == 39500
     run(engine, at(MON, 10, 0, 30), 1)
-    assert engine.opt_key == (38900, 39500) and cfg["paths"]["db"].endswith("c.db")
+    assert engine.legs["wed"]["opt_key"] == (38900, 39500) and cfg["paths"]["db"].endswith("c.db")
 
     # 3-3 WebSocket：3 個客戶端同時連，各收 2 次；斷線後重連（1 小時穩定度要實跑）
     got = []
@@ -146,6 +148,11 @@ with tempfile.TemporaryDirectory() as tmp:
         except SystemExit:
             pass
     ensure_port_free(port)  # 放開後可以通過
+
+    # 遠端 host 綁不到（Tailscale 沒連上/IP 打錯）或設成對外開放，都退回本機、不擋收資料
+    assert pick_host("127.0.0.1", port) == "127.0.0.1"
+    assert pick_host("0.0.0.0", port) == "127.0.0.1"
+    assert pick_host("100.255.255.1", port) == "127.0.0.1"  # 本機沒有這個 IP，綁不到
     store.db.close()  # Windows 不能刪除開著的檔案
 
 print("PASS")

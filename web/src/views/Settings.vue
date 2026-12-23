@@ -57,7 +57,15 @@ async function stopServer() {
       </div>
       <div class="form-fields">
         <fieldset class="fieldset">
-          <legend class="fieldset-legend">選擇權契約</legend>
+          <legend class="fieldset-legend">自動換約</legend>
+          <div class="segmented" role="radiogroup" aria-label="自動換約">
+            <label class="segmented-item"><input v-model="cfg.options.auto" class="segmented-input" type="radio" name="auto" :value="true" />開（雙契約自動推導）</label>
+            <label class="segmented-item"><input v-model="cfg.options.auto" class="segmented-input" type="radio" name="auto" :value="false" />關（手動月份/代碼）</label>
+          </div>
+          <p class="field-hint">開：週三、週五同時收集，結算日 13:45 後各自滾下一個；假日順延未處理。關：用下面手動值。</p>
+        </fieldset>
+        <fieldset class="fieldset">
+          <legend class="fieldset-legend">主要契約（手動覆寫用）</legend>
           <div class="segmented" role="radiogroup" aria-label="選擇權契約">
             <label v-for="(t, k) in LEGS" :key="k" class="segmented-item">
               <input v-model="cfg.options.contract" class="segmented-input" type="radio" name="contract" :value="t" />{{ t }}到期

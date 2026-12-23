@@ -1,14 +1,23 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { fmt, mid } from '../format.js'
 
 const props = defineProps({ snap: Object })
-const blocks = computed(() => Object.entries(props.snap?.options ?? {}))
+const leg = ref('wed')
+const blocks = computed(() => Object.entries(props.snap?.legs?.[leg.value]?.options ?? props.snap?.options ?? {}))
+const legLabel = (l) => {
+  const c = props.snap?.contracts?.[l]
+  return c ? `${c.contract} TX${c.code}N${c.month}` : l
+}
 const center = (rows) => rows[Math.floor(rows.length / 2)]?.strike
 </script>
 
 <template>
   <div class="fit fit-options">
+    <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇契約">
+      <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
+        <input v-model="leg" class="segmented-input" type="radio" name="opt-leg" :value="l" />{{ legLabel(l) }}</label>
+    </div>
     <section v-for="[name, rows] in blocks" :key="name" :aria-labelledby="`h-${name}`">
       <h2 :id="`h-${name}`">{{ name }}（{{ fmt(center(rows)) }}）</h2>
       <div class="fill-scroll">

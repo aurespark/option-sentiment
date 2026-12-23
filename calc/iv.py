@@ -4,7 +4,8 @@ shortcut: 利率固定 1.5%、到期以星期×契約 proxy 推算，假日順�
 IV 只作微笑形狀與異常檔位監控，不作定價依據。
 """
 import math
-from datetime import datetime, time, timedelta
+
+from .contract import expiry_datetime
 
 RATE = 0.015
 
@@ -49,12 +50,9 @@ def delta(s, k, t, sigma, call=True, r=RATE):
     return _ncdf(d1) if call else _ncdf(d1) - 1
 
 
-def years_to_expiry(now, contract):
-    """週三契約到期週三 13:30、週五契約到期週五 13:30；已過則推到下週。
+def years_to_expiry(now, contract=None):
+    """距到期年數（到期推導共用 calc.contract，與自動換約同一套）。
+    contract=None 用自動推導的當前契約；給契約文字則算該契約下一個到期日。
     shortcut: 假日順延未處理。"""
-    weekday = 2 if contract == "週三" else 4
-    days = (weekday - now.weekday()) % 7
-    expiry = datetime.combine(now.date() + timedelta(days=days), time(13, 30))
-    if expiry <= now:
-        expiry += timedelta(days=7)
+    expiry = expiry_datetime(now, contract)
     return max((expiry - now).total_seconds(), 3600) / (365 * 86400)

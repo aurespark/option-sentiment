@@ -82,6 +82,12 @@ cd web; npm ci; npm run build; cd ..
 
 - 成功看 `data/morning_restart.log` 最後一行「重啟完成，snapshot 正常。」；api.py 本身的輸出在 `data/api.log`。失敗 exit code 非 0、log 會寫卡在哪一步。
 
+### 雙契約同時收集與自動換約（2026-12-23）
+
+週三、週五兩契約同時訂閱、同時算、同時存（`calc/contract.py` 推導）：每個 leg 用最近一個未結算的同星期到期日，結算日 13:45 後該 leg 自動滾下一個同星期契約，另一 leg 不受影響，換約寫 log（module=contract）。代碼依當月第幾個週三/週五（週三 1/2/O/4/5、週五 U/V/X/Y/Z）。設定 `[options] auto` 預設開；關掉用手動 month/code（設定頁可切）。**假日順延未處理**：到期日遇假日會錯一天（例 2027-01-01 週五），要修需接期交所交易日曆。
+
+資料：research 每秒 2 列、option_quote 22 列、volatility 4 列，contract 欄分契約（每日 zip 欄位不變、列數翻倍，離線分析要先依 contract 分組）；vol_strike 新增 contract 欄（舊列 NULL）。每 leg 各有判斷價平（權重表分週三/週五），自定價平共用一個設定值。訂閱總數判斷=自定 440、自定不同 572（含 PCR 雙契約 88）。
+
 ## 4. 交接當下的狀態
 
 - **XQ 的 DDE 處於卡住狀態**。12-10 22:16 之後 XQ 拒絕所有訂閱，原因就是第 3 節的殘留訂閱。12-11 確認 :8000 已經沒有程式在跑。
@@ -137,6 +143,7 @@ cd web; npm ci; npm run build; cd ..
 .venv\Scripts\python -m tests.test_xq_start
 .venv\Scripts\python -m tests.test_iv
 .venv\Scripts\python -m tests.test_morning_restart
+.venv\Scripts\python -m tests.test_contract
 cd web; npm test
 ```
 

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from calc.aggregate import agg_10s, macd_1m, pinning_stats, skew_events, skew_series, spread_stats
 from calc.atm import parse_weight
 from calc.common import parse_number
+from calc.contract import LEGS, resolve_contracts
 from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
 from calc.volatility import VolResult, balance
 from collector import merge
@@ -49,6 +50,7 @@ class Leg(BaseModel):
 
 class Options(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    auto: bool = True  # 自動換約（預設開）；關掉才用下面手動 contract/month/code
     contract: Literal["週三", "週五"]
     levels: int = Field(ge=3, le=41)
     step: int = Field(gt=0, le=1000)
@@ -123,10 +125,23 @@ def snapshot(cfg, src):
                 r["diff_contract"], r["diff_size"] = d("bid_contract", "ask_contract"), d("bid_size", "ask_size")
                 buysell.append(r)
 
-    options = {}
-    for block, strikes in (e.blocks.items() if e else []):
-        options[block] = [{"strike": k, **{f"{cp.lower()}_{f.lower()}": parse_number(q.get(e.sym(cp, k, f)))
-                                           for cp in "CP" for f in ("Bid", "Price", "Ask")}} for k in strikes]
+    def leg_options(leg):
+        if not e or e.legs[leg]["info"] is None:
+            return {}
+        return {block: [{"strike": k, **{f"{cp.lower()}_{f.lower()}": parse_number(q.get(e.sym(leg, cp, k, f)))
+                                          for cp in "CP" for f in ("Bid", "Price", "Ask")}} for k in strikes]
+                for block, strikes in e.legs[leg]["blocks"].items()}
+
+    legs_latest = latest.get("legs") or {}
+    legs = {}
+    for leg in LEGS:
+        ll = legs_latest.get(leg) or {}
+        legs[leg] = {"info": ll.get("info"), "atm": ll.get("atm"),
+                     "volatility": [asdict(r) for r in ll["volatility"]] if ll.get("volatility") else None,
+                     "pcr": ll.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
+                     "options": leg_options(leg)}
+    primary = latest.get("primary") or "wed"
+    options = legs[primary]["options"]
 
     vol = latest.get("volatility")
     w = latest.get("weighted")
@@ -138,8 +153,10 @@ def snapshot(cfg, src):
                    "tsmc": parse_number(q.get("2330.TW-Price")), "tsmc_futures": parse_number(q.get(f"FICDFN{near}.TF-Price")),
                    "otc": parse_number(q.get("TPFI.TW-Price"))},
         "atm": latest.get("atm"),
-        "contracts": {"contract": cfg["options"]["contract"], "wed": cfg["options"]["wed"],
-                      "fri": cfg["options"]["fri"], "auto": False},
+        # 雙契約實際推導結果；engine 還沒 tick 就用現在時間推導
+        "contracts": latest.get("contracts") or {"auto": bool(cfg["options"].get("auto", True)),
+                                                  **resolve_contracts(cfg["options"], datetime.now())},
+        "legs": legs, "primary": primary,
         "volatility": [asdict(r) for r in vol] if vol else None,
         "pcr": latest.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
         "weighted": dict(zip(("total_vol", "instant_vol", "amount", "buy", "sell", "diff"), w)) if w else None,
@@ -183,6 +200,13 @@ def create_app(cfg, src):
 
     Start = Annotated[datetime | None, Query(description="預設依端點而定")]
     End = Annotated[datetime | None, Query(description="預設現在")]
+    Contract = Annotated[Literal["週三", "週五"] | None, Query(description="雙契約分開查；不給=全部")]
+
+    def cfilter(contract, legacy_null=False):
+        """contract 查詢條件；vol_strike 舊列 contract=NULL（單契約時代）一併算入。"""
+        if contract is None:
+            return "", ()
+        return (" AND (contract=? OR contract IS NULL)" if legacy_null else " AND contract=?"), (contract,)
 
     @app.get("/api/snapshot")
     def get_snapshot():
@@ -198,27 +222,31 @@ def create_app(cfg, src):
         return {"columns": cols, "rows": rows}
 
     @app.get("/api/volatility/10s")
-    def get_volatility_10s(start: Start = None, end: End = None):
+    def get_volatility_10s(start: Start = None, end: End = None, contract: Contract = None):
         s, e = time_range(start, end, two_hours)
-        rows = query("SELECT ts, call_vol, put_vol, cp_vol FROM volatility WHERE block='判斷價平' AND ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        cf, ca = cfilter(contract)
+        rows = query("SELECT ts, call_vol, put_vol, cp_vol FROM volatility WHERE block='判斷價平' "
+                     f"AND ts >= ? AND ts < ?{cf} ORDER BY rowid", (s, e, *ca))
         out = agg_10s([(datetime.strptime(r[0], TS), *r[1:]) for r in rows])
         return {"columns": ["time", "call", "put", "cp"], "rows": jsonable_encoder(out)}
 
     @app.get("/api/volatility/strikes")
-    def get_volatility_strikes(start: Start = None, end: End = None):
+    def get_volatility_strikes(start: Start = None, end: End = None, contract: Contract = None):
         """判斷價平上下各檔：每 10 秒、每檔（offset，價平 = 0）的波動平均與進退加總。"""
         s, e = time_range(start, end, two_hours)
         # shortcut: strike 取 10 秒內最大值，價平在這 10 秒內換檔時會顯示新的履約價；只當標示用，不影響波動值
+        cf, ca = cfilter(contract, legacy_null=True)
         rows = query("SELECT substr(ts, 1, 18) || '0', offset, MAX(strike), AVG(call_vol), AVG(put_vol), SUM(call_adv), SUM(put_adv) "
-                     "FROM vol_strike WHERE ts >= ? AND ts < ? GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+                     f"FROM vol_strike WHERE ts >= ? AND ts < ?{cf} GROUP BY 1, 2 ORDER BY 1, 2", (s, e, *ca))
         return {"columns": ["time", "offset", "strike", "call_vol", "put_vol", "call_adv", "put_adv"], "rows": rows}
 
     @app.get("/api/volatility/balance")
-    def get_balance(start: Start = None, end: End = None):
+    def get_balance(start: Start = None, end: End = None, contract: Contract = None):
         """平衡價走勢：每 10 秒用各檔平均波動重算兩種平衡（同 calc.volatility.balance），並附期貨均價驗證是否到達。"""
         s, e = time_range(start, end, two_hours)
+        cf, ca = cfilter(contract, legacy_null=True)
         rows = query("SELECT substr(ts, 1, 18) || '0', offset, MAX(strike), AVG(call_vol), AVG(put_vol) "
-                     "FROM vol_strike WHERE ts >= ? AND ts < ? GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+                     f"FROM vol_strike WHERE ts >= ? AND ts < ?{cf} GROUP BY 1, 2 ORDER BY 1, 2", (s, e, *ca))
         fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
         out = []
         for t, grp in groupby(rows, key=lambda r: r[0]):
@@ -232,7 +260,7 @@ def create_app(cfg, src):
         return {"columns": ["time", "atm", "balance_price", "balance_strike", "closest_strike", "futures"], "rows": out}
 
     @app.get("/api/volatility/skew")
-    def get_skew(start: Start = None, end: End = None):
+    def get_skew(start: Start = None, end: End = None, contract: Contract = None):
         """下檔偏斜（點數版，見 calc.volatility.skew）：每 10 秒 skew 與 15 分鐘變化，附期貨對照，
         以及本區間 Δskew 事件分組統計（需求壓力疑似 vs 資訊疑似，見 calc.aggregate.skew_events）。
         另並排基準校正版 skew_norm = skew / 價平跨式 mid（見 calc.volatility.skew_norm），
@@ -240,8 +268,9 @@ def create_app(cfg, src):
         既有點數版門檻不變。預設從今天 08:00 起，統計才有足夠的 30/60 分鐘後續資料。"""
         s, e = time_range(start, end, from_0800)
         # shortcut: 同 balance 端點，10 秒內價平換檔時該桶混到新舊履約價；只影響換檔那一桶
+        cf, ca = cfilter(contract, legacy_null=True)
         rows = query("SELECT substr(ts, 1, 18) || '0', offset, AVG(call_vol), AVG(put_vol) FROM vol_strike "
-                     "WHERE ts >= ? AND ts < ? AND offset IN (-2, 0) GROUP BY 1, 2 ORDER BY 1, 2", (s, e))
+                     f"WHERE ts >= ? AND ts < ? AND offset IN (-2, 0){cf} GROUP BY 1, 2 ORDER BY 1, 2", (s, e, *ca))
         fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
         by_t = {}
         for t, offset, call, put in rows:
@@ -269,10 +298,12 @@ def create_app(cfg, src):
                 "rows": out, "stats": skew_events(series), "stats_norm": stats_norm}
 
     @app.get("/api/volatility/smile")
-    def get_smile():
-        """IV 微笑：最新一分鐘各檔 Call/Put IV（BS 反解 mid）+ 量/OI 柱，
-        附前一交易日最後一分鐘 IV 對照（異常檔位監控）。到期星期 proxy、利率固定。"""
-        latest = query("SELECT MAX(ts) FROM option_quote")[0][0]
+    def get_smile(contract: Contract = None):
+        """IV 微笑（分契約）：最新一分鐘各檔 Call/Put IV（BS 反解 mid）+ 量/OI 柱，
+        附前一交易日最後一分鐘 IV 對照（異常檔位監控）。到期推導共用 calc.contract。"""
+        contract = contract or min(resolve_contracts(cfg["options"], datetime.now()).values(),
+                                   key=lambda c: c["expiry"])["contract"]
+        latest = query("SELECT MAX(ts) FROM option_quote WHERE contract=?", (contract,))[0][0]
         if not latest:
             return {"time": None, "futures": None, "rows": []}
         minute = latest[:16]
@@ -286,25 +317,28 @@ def create_app(cfg, src):
             return v
 
         fut = fut_at(minute)
-        prev_day = query("SELECT MAX(substr(ts,1,10)) FROM option_quote WHERE substr(ts,1,10) < ?",
-                         (minute[:10],))[0][0]
+        prev_day = query("SELECT MAX(substr(ts,1,10)) FROM option_quote WHERE substr(ts,1,10) < ? AND contract=?",
+                         (minute[:10], contract))[0][0]
         prev = {}
         if prev_day:
-            pm = query("SELECT MAX(substr(ts,1,16)) FROM option_quote WHERE substr(ts,1,10)=?",
-                       (prev_day,))[0][0]
+            pm = query("SELECT MAX(substr(ts,1,16)) FROM option_quote WHERE substr(ts,1,10)=? AND contract=?",
+                       (prev_day, contract))[0][0]
             pfut = fut_at(pm)
-            pt = years_to_expiry(datetime.strptime(pm, "%Y-%m-%d %H:%M"), cfg["options"]["contract"])
+            pdt = datetime.strptime(pm, "%Y-%m-%d %H:%M")
+            pt = years_to_expiry(pdt, contract)
             for strike, cb, ca, pb, pa in query(
                     "SELECT strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask) "
-                    "FROM option_quote WHERE substr(ts,1,16)=? GROUP BY strike", (pm,)):
+                    "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY strike", (pm, contract)):
                 prev[strike] = (
                     implied_vol((cb + ca) / 2 if cb is not None and ca is not None else None, pfut, strike, pt, True),
                     implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, pfut, strike, pt, False))
-        t = years_to_expiry(datetime.strptime(minute, "%Y-%m-%d %H:%M"), cfg["options"]["contract"])
+        mdt = datetime.strptime(minute, "%Y-%m-%d %H:%M")
+        t = years_to_expiry(mdt, contract)
         rows = []
         for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
                        "AVG(call_volume), AVG(put_volume), AVG(call_oi), AVG(put_oi) "
-                       "FROM option_quote WHERE substr(ts,1,16)=? GROUP BY offset, strike ORDER BY offset", (minute,)):
+                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike ORDER BY offset",
+                       (minute, contract)):
             offset, strike, cb, ca, pb, pa, cv, pv, coi, poi = r
             civ = implied_vol((cb + ca) / 2 if cb is not None and ca is not None else None, fut, strike, t, True)
             piv = implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, fut, strike, t, False)
@@ -315,18 +349,19 @@ def create_app(cfg, src):
                          "call_delta": bs_delta(fut, strike, t, civ, True),
                          "put_delta": bs_delta(fut, strike, t, piv, False),
                          "call_volume": cv, "put_volume": pv, "call_oi": coi, "put_oi": poi})
-        return {"time": minute, "futures": fut, "contract": cfg["options"]["contract"],
+        return {"time": minute, "futures": fut, "contract": contract,
                 "days_to_expiry": round(t * 365, 2), "rows": rows}
 
     @app.get("/api/volatility/spread")
-    def get_spread(start: Start = None, end: End = None):
+    def get_spread(start: Start = None, end: End = None, contract: Contract = None):
         """C−P 波動差 spread_atm = 價平 call_vol − put_vol（點，見 calc.volatility.spread_atm）：
         每 10 秒走勢與 |spread|，附期貨對照，以及分方向/波動兩件事的驗證統計
         （見 calc.aggregate.spread_stats，門檻用本區間歷史分位數）。舊 vol_strike 可重算。
         預設從今天 08:00 起。"""
         s, e = time_range(start, end, from_0800)
+        cf, ca = cfilter(contract, legacy_null=True)
         rows = query("SELECT substr(ts, 1, 18) || '0', AVG(call_vol), AVG(put_vol) FROM vol_strike "
-                     "WHERE ts >= ? AND ts < ? AND offset = 0 GROUP BY 1 ORDER BY 1", (s, e))
+                     f"WHERE ts >= ? AND ts < ? AND offset = 0{cf} GROUP BY 1 ORDER BY 1", (s, e, *ca))
         fut = dict(query("SELECT substr(ts, 1, 18) || '0', AVG(futures) FROM market WHERE ts >= ? AND ts < ? GROUP BY 1", (s, e)))
         series = [(datetime.strptime(t, TS),
                    call - put if call is not None and put is not None else None, fut.get(t))
@@ -336,7 +371,7 @@ def create_app(cfg, src):
                 "stats": spread_stats(series)}
 
     @app.get("/api/research/pinning")
-    def get_pinning(start: Start = None, end: End = None):
+    def get_pinning(start: Start = None, end: End = None, contract: Contract = None):
         """到期日 pinning 分層驗證（見 calc.aggregate.pinning_stats）：現貨到最近
         50 點履約價距離、平衡價 30/60 分到達率，分到期/非到期日（星期×契約 proxy，
         假日順延會錯位、結算區間未寫死）並加距離分箱。預設近 14 天、最長 31 天，
@@ -347,23 +382,25 @@ def create_app(cfg, src):
             raise HTTPException(400, "start 要早於 end")
         if end - start > timedelta(days=31):
             raise HTTPException(400, "查詢區間最長 31 天")
+        cf, ca = cfilter(contract)
         rows = query("SELECT ts, contract, spot, futures, balance_price FROM research "
-                     "WHERE ts >= ? AND ts < ? AND rowid IN (SELECT MAX(rowid) FROM research "
+                     f"WHERE ts >= ? AND ts < ?{cf} AND rowid IN (SELECT MAX(rowid) FROM research "
                      "WHERE ts >= ? AND ts < ? GROUP BY substr(ts, 1, 16), contract) ORDER BY rowid",
-                     (start.strftime(TS), end.strftime(TS), start.strftime(TS), end.strftime(TS)))
+                     (start.strftime(TS), end.strftime(TS), *ca, start.strftime(TS), end.strftime(TS)))
         series = [(datetime.strptime(t, TS), contract, spot, fut, bal) for t, contract, spot, fut, bal in rows]
         return {"start": start.strftime(TS), "end": end.strftime(TS), "rows": len(series),
                 "stats": pinning_stats(series, cfg["options"]["step"])}
 
     @app.get("/api/research/pcr")
-    def get_pcr(start: Start = None, end: End = None):
+    def get_pcr(start: Start = None, end: End = None, contract: Contract = None):
         """PC ratio 走勢（價平上下檔 Put/Call 成交量比與未平倉比，每 10 秒平均）。
         無身分拆分的總量 PCR 只當情緒對照、不當方向訊號；config [research]
         pcr_enabled 關閉（預設）時沒有資料，enabled 回 false。預設從今天 08:00 起。"""
         s, e = time_range(start, end, from_0800)
+        cf, ca = cfilter(contract)
         rows = query("SELECT substr(ts, 1, 18) || '0', AVG(pc_vol_ratio), AVG(pc_oi_ratio), "
                      "AVG(call_volume), AVG(put_volume), AVG(call_oi), AVG(put_oi) "
-                     "FROM research WHERE ts >= ? AND ts < ? GROUP BY 1 ORDER BY 1", (s, e))
+                     f"FROM research WHERE ts >= ? AND ts < ?{cf} GROUP BY 1 ORDER BY 1", (s, e, *ca))
         return {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False)),
                 "columns": ["time", "pc_vol_ratio", "pc_oi_ratio", "call_volume", "put_volume", "call_oi", "put_oi"],
                 "rows": rows}
