@@ -60,6 +60,28 @@ cd web; npm ci; npm run build; cd ..
 
 另外，Claude 的終端機分頁送不到 Ctrl+C，關掉分頁就等於強制結束。長時間跑的 DDE 程式要放在一般的 PowerShell 視窗。
 
+### 早上排程重啟（中信自動登出主方案）
+
+中信 XQ 每天早上自動登出。主方案是 Windows 工作排程每天 07:30 跑 `morning_restart.py`：正常停 collector（PUT shutdown，不強制結束）→ 重新登入 XQ 並等 DDE → 背景啟動 api.py → 確認 snapshot 起來。collector 偵測長時間無資料自動重新登入是備援，兩者並存。
+
+- 腳本有時間護欄：只在 05:10–08:30 執行，時段外直接結束不重啟，所以排程時間設錯或假日跑到都無害（假日 XQ 可能跳伺服器錯誤，腳本會關掉並寫 log，api.py 照常起來、只是沒報價）。
+- 前提：電腦開著、已登入 Windows（排程以你的帳號跑、需要桌面工作階段才能操作 XQ 登入視窗；鎖定畫面可能讓自動登入按不到，未實機驗證）、`CTS_USER` / `CTS_PWD` 環境變數已設定。
+- 註冊排程：在**一般 PowerShell**（不需系統管理員，建立自己的排程不用提權）貼上，路徑若不同先改成你的專案路徑：
+
+  ```powershell
+  schtasks /Create /TN "option-sentiment-morning-restart" /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 07:30 /TR "\"D:\05_Research\option-sentiment-system\.venv\Scripts\python.exe\" \"D:\05_Research\option-sentiment-system\morning_restart.py\"" /F
+  ```
+
+- 移除排程：`schtasks /Delete /TN "option-sentiment-morning-restart" /F`；立刻手動觸發一次：`schtasks /Run /TN "option-sentiment-morning-restart"`（時段外會被護欄擋下、只寫 log）。
+- 手動測試（空檔時段做，會真的停掉再重啟）：
+
+  ```powershell
+  cd D:\05_Research\option-sentiment-system
+  .venv\Scripts\python morning_restart.py --force
+  ```
+
+- 成功看 `data/morning_restart.log` 最後一行「重啟完成，snapshot 正常。」；api.py 本身的輸出在 `data/api.log`。失敗 exit code 非 0、log 會寫卡在哪一步。
+
 ## 4. 交接當下的狀態
 
 - **XQ 的 DDE 處於卡住狀態**。12-10 22:16 之後 XQ 拒絕所有訂閱，原因就是第 3 節的殘留訂閱。12-11 確認 :8000 已經沒有程式在跑。
@@ -112,6 +134,9 @@ cd web; npm ci; npm run build; cd ..
 .venv\Scripts\python -m tests.test_engine
 .venv\Scripts\python -m tests.test_compare
 .venv\Scripts\python -m tests.test_api
+.venv\Scripts\python -m tests.test_xq_start
+.venv\Scripts\python -m tests.test_iv
+.venv\Scripts\python -m tests.test_morning_restart
 cd web; npm test
 ```
 
