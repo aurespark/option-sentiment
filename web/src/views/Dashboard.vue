@@ -27,13 +27,14 @@ const legName = computed(() => {
   return `${c.contract} TX${leg.code}N${leg.month}`
 })
 const bal = computed(() => judge.value?.balance)
-// 權值股買賣力道圓餅圖：買進 vs 賣出占比
+// 權值股買賣力道圓餅圖：買進 vs 賣出占比；紅漲綠跌，色值同 style.css --call/--put
 const weightedPie = computed(() => ({
   tooltip: { trigger: 'item' },
   legend: { bottom: 0 },
   series: [{ type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'],
-    label: { formatter: '{b} {d}%' },
-    data: [{ name: '買進', value: w.value.buy ?? 0 }, { name: '賣出', value: w.value.sell ?? 0 }] }],
+    label: { formatter: '{b} {d}%', color: '#1d2433' },
+    data: [{ name: '買進', value: w.value.buy ?? 0, itemStyle: { color: '#c8102e' } },
+           { name: '賣出', value: w.value.sell ?? 0, itemStyle: { color: '#0e7c4a' } }] }],
 }))
 // 右下卡片一次只開一組，整頁才放得進一個畫面
 const PANELS = { detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
