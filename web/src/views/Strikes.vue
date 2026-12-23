@@ -212,23 +212,23 @@ const smileOption = computed(() => {
 <template>
   <div class="fit fit-strikes">
     <section class="area-ladder" aria-labelledby="h-live">
-      <h2 id="h-live">判斷價平上下 5 檔<small>即時</small></h2>
+      <h2 id="h-live">{{ legLabel(leg) }} 判斷價平上下 5 檔<small>即時</small></h2>
       <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇契約">
         <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
           <input v-model="leg" class="segmented-input" type="radio" name="leg" :value="l" />{{ legLabel(l) }}</label>
       </div>
-      <div class="fill-scroll"><Ladder :block="judge" /></div>
+      <div class="fill-scroll"><Ladder :block="judge" :title="legLabel(leg)" /></div>
     </section>
 
     <section class="area-chart" aria-labelledby="h-bal">
-      <h2 id="h-bal">平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
+      <h2 id="h-bal">{{ legLabel(leg) }} 平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
       <Chart v-if="balOption" :option="balOption" label="台指期、判斷價平、中位數平衡價、最小差履約價的走勢" />
       <p v-else class="empty">這段時間沒有紀錄。</p>
     </section>
 
     <!-- 右下一次只看一組，整頁才放得進一個畫面 -->
     <section class="area-chart" aria-labelledby="h-more">
-      <h2 id="h-more">{{ VIEWS[view] }}<small>{{ VIEW_NOTES[view] }}</small></h2>
+      <h2 id="h-more">{{ legLabel(leg) }} {{ VIEWS[view] }}<small>{{ VIEW_NOTES[view] }}</small></h2>
       <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇要看的走勢">
         <label v-for="(t, k) in VIEWS" :key="k" class="segmented-item"><input v-model="view" class="segmented-input" type="radio" name="view" :value="k" />{{ t }}</label>
       </div>

@@ -4,7 +4,7 @@ import { diff, fmt, signed } from './format.js'
 
 // T 字蝴蝶圖：履約價在中軸，Call 波動往左、Put 波動往右。長條從 0 起算（不放大差異），數字一定顯示。
 // 平衡（力道相等）兩種並排：「中位」= 中位數平衡價最近的履約價，另在兩檔之間畫出平衡價位置；「最小差」= C、P 波動最接近的一檔。
-const props = defineProps({ block: Object })
+const props = defineProps({ block: Object, title: String })
 const strikes = computed(() => props.block?.strikes ?? [])
 const bal = computed(() => props.block?.balance)
 const max = computed(() => Math.max(1, ...strikes.value.flatMap((d) => [d.call_vol ?? 0, d.put_vol ?? 0])))
@@ -23,7 +23,7 @@ const rows = computed(() => {
 
 <template>
   <table v-if="strikes.length" class="ladder">
-    <caption>判斷價平上下 {{ (strikes.length - 1) / 2 }} 檔｜Call 往左、Put 往右，長條為各檔波動</caption>
+    <caption>{{ title ? `${title}｜` : '' }}判斷價平上下 {{ (strikes.length - 1) / 2 }} 檔｜Call 往左、Put 往右，長條為各檔波動</caption>
     <thead>
       <tr>
         <th scope="col">Call 進退</th><th scope="col" class="c">Call 波動</th><th scope="col">履約價</th>

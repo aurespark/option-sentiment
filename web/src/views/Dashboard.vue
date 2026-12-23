@@ -7,12 +7,16 @@ import Ladder from '../Ladder.vue'
 
 const props = defineProps({ snap: Object })
 const q = computed(() => props.snap?.quotes ?? {})
-const atm = computed(() => props.snap?.atm ?? {})
+// 總覽契約切換：預設最近到期 leg（snap.primary），切了四卡/梯形圖/價平設定一起換
+const picked = ref(null)
+const leg = computed(() => picked.value ?? props.snap?.primary ?? 'wed')
+const cur = computed(() => props.snap?.legs?.[leg.value] ?? {})
+const atm = computed(() => cur.value.atm ?? props.snap?.atm ?? {})
 const w = computed(() => props.snap?.weighted ?? {})
 const rows = computed(() => (props.snap?.buysell ?? []).filter((r) => r.session === session(props.snap?.time)))
-const vol = computed(() => props.snap?.volatility ?? [])
+const vol = computed(() => cur.value.volatility ?? props.snap?.volatility ?? [])
 const judge = computed(() => vol.value[0])
-const pcr = computed(() => props.snap?.pcr ?? {})
+const pcr = computed(() => cur.value.pcr ?? props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
 const ticker = computed(() => [
   ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
@@ -33,6 +37,7 @@ const legRows = computed(() => ['wed', 'fri'].map((leg) => {
 }))
 const bal = computed(() => judge.value?.balance)
 // 權值股買賣力道圓餅圖：買進 vs 賣出占比；紅漲綠跌，色值同 style.css --call/--put
+const hasWeighted = computed(() => (w.value.buy ?? 0) + (w.value.sell ?? 0) > 0)
 const weightedPie = computed(() => ({
   tooltip: { trigger: 'item' },
   legend: { bottom: 0 },
@@ -59,7 +64,11 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
       </div>
       <div v-if="snap?.contracts" class="stat contract">
         <p class="stat-label">選擇權契約<span v-if="snap.contracts.auto" class="badge badge-sm">自動換約</span></p>
-        <p class="stat-value">{{ legName('wed') }} ＋ {{ legName('fri') }}</p>
+        <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇要看的契約">
+          <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
+            <input type="radio" name="dash-leg" class="segmented-input" :value="l"
+              :checked="leg === l" @change="picked = l" />{{ legName(l) }}</label>
+        </div>
       </div>
     </section>
 
@@ -74,7 +83,7 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
     <section class="kpis" aria-label="關鍵讀數">
       <div class="card card-flat kpi">
         <div class="stat">
-          <p class="stat-label">判斷價平</p>
+          <p class="stat-label">判斷價平<small>{{ legName(leg) }}</small></p>
           <p class="stat-value"><span class="atm-chip">{{ fmt(atm.judge) }}</span></p>
           <p class="stat-description">目標價 {{ fmt(atm.price) }}・{{ atm.mode ?? '--' }}</p>
         </div>
@@ -105,13 +114,13 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
 
     <div class="stage">
       <section class="hero sheet" aria-labelledby="h-ladder">
-        <h2 id="h-ladder" class="sr-only">判斷價平上下 5 檔波動</h2>
-        <Ladder :block="judge" />
+        <h2 id="h-ladder" class="sr-only">{{ legName(leg) }} 判斷價平上下 5 檔波動</h2>
+        <Ladder :block="judge" :title="legName(leg)" />
       </section>
 
       <aside class="readout" aria-label="價平與明細">
         <section class="card card-flat side-card" aria-labelledby="h-atm">
-          <h2 id="h-atm" class="card-title">價平設定<small>{{ atm.mode ?? '--' }}・現貨：期貨 {{ atm.weight ?? '--' }}</small></h2>
+          <h2 id="h-atm" class="card-title">價平設定<small>{{ legName(leg) }}・{{ atm.mode ?? '--' }}・現貨：期貨 {{ atm.weight ?? '--' }}</small></h2>
           <CustomAtm :current="atm.custom" />
         </section>
 
@@ -184,7 +193,8 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
             </table>
 
             <template v-else>
-            <Chart :option="weightedPie" label="權值股買進與賣出占比圓餅圖" style="height:16rem" />
+            <Chart v-if="hasWeighted" :option="weightedPie" label="權值股買進與賣出占比圓餅圖" style="height:16rem" />
+            <p v-else class="empty">夜盤無權值股力道（09:00–13:30 才有）。</p>
             <dl class="data-list">
               <div v-for="[k, v, c] in [['總量', fmt(w.total_vol, 0)], ['瞬間量', fmt(w.instant_vol, 0)], ['金額', fmt(w.amount, 0)], ['買進', fmt(w.buy, 0)], ['賣出', fmt(w.sell, 0)], ['買賣差', signed(w.diff, 0).text, signed(w.diff, 0).cls]]" :key="k" class="data-list-item">
                 <dt class="data-list-term">{{ k }}</dt><dd class="data-list-value"><span :class="c">{{ v }}</span></dd>

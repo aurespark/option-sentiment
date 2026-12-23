@@ -19,7 +19,7 @@ const center = (rows) => rows[Math.floor(rows.length / 2)]?.strike
         <input v-model="leg" class="segmented-input" type="radio" name="opt-leg" :value="l" />{{ legLabel(l) }}</label>
     </div>
     <section v-for="[name, rows] in blocks" :key="name" :aria-labelledby="`h-${name}`">
-      <h2 :id="`h-${name}`">{{ name }}（{{ fmt(center(rows)) }}）</h2>
+      <h2 :id="`h-${name}`">{{ legLabel(leg) }} {{ name }}（{{ fmt(center(rows)) }}）</h2>
       <div class="fill-scroll">
       <table class="table table-compact tquote">
         <thead>
