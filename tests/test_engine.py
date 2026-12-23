@@ -176,22 +176,24 @@ with tempfile.TemporaryDirectory() as tmp:
     adv = [r[11] for r in a[0] if r[2] == "判斷價平"]
     assert any(x == 1.0 for x in adv)  # Call 委買每秒 +1 → 進退 +1
 
-    # 精簡訂閱：期貨矩陣 252 → 台指期近月 Price+量+深度、其他期貨只 Price；
-    # 總訂閱（判斷=自定價平）370 → 156，自定價平不同時 436 → 222
+    # 期貨 28 列全訂 Price+量+深度（2026-12-23 均要看全部列的量/口差/筆差）；
+    # 總訂閱（判斷=自定價平）330，自定價平不同時 396（含 PCR 44）
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10))
     items = subs[-1]
-    assert len(items) == 200, len(items)
+    assert len(items) == 330, len(items)
     assert "FITXN12.TF-TotalVolume" in items and "FITXN12.TF-NWTotalBidSize" in items
     assert "FITX12.TF-TotalVolume" in items and "FITX12.TF-NWTotalBidContract" in items  # 日盤近月也要量與深度
-    assert "FICDFN01.TF-Price" in items and not any("-Name" in i or "Each" in i for i in items)
+    assert "FICDFN01.TF-Price" in items and "FICDF01.TF-TotalVolume" in items  # 其他商品日盤也要量
+    assert "FIQFFN01.TF-NWTotalAskSize" in items and "FITF01.TF-NWTotalBidContract" in items  # 夜盤/遠月深度
+    assert not any("-Name" in i or "Each" in i for i in items)
     assert "TX4N12C38900.TF-Price" in items and "TX4N12P38900.TF-Ask" in items  # 選擇權 Bid/Price/Ask 保留
     assert any("-OI" in i for i in items)  # PCR 已開啟，訂量/OI
     cfg2 = copy.deepcopy(e.cfg)
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
     e2.tick(at(MON, 10))
-    assert len(subs[-1]) == 266, len(subs[-1])
+    assert len(subs[-1]) == 396, len(subs[-1])
     # research 存 spread_atm/skew_norm；PCR 已開啟但假報價無量/OI，ratio 為 None
     r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
@@ -209,7 +211,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subs3 = []
     e3 = Engine(cfg3, Store(":memory:"), q, subs3.append, fetch_top=lambda: TOP)
     e3.tick(at(MON, 10))
-    assert len(subs3[-1]) == 156 + 44  # 156=精簡後151+日盤深度5, len(subs3[-1])
+    assert len(subs3[-1]) == 286 + 44  # 286=期貨全深度後、未含 PCR, len(subs3[-1])
     assert e3.latest["pcr"]["volume"]["ratio"] == 2.0 and e3.latest["pcr"]["oi"]["ratio"] == 1.5
     r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research LIMIT 1").fetchone()
     assert r == (2.0, 1.5, 1100.0, 16500.0), r

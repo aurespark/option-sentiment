@@ -17,24 +17,21 @@ const pinning = ref(null)
 const smile = ref(null)
 const error = ref('')
 async function load() {
-  try {
-    const [a, b, s, sp, pn, sm] = await Promise.all(
-      ['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew',
-       '/api/volatility/spread', '/api/research/pinning', '/api/volatility/smile'].map(async (u) => {
-        const r = await fetch(u)
-        if (!r.ok) throw new Error(`${u} ${r.status}`)
-        return r.json()
-      }))
-    hist.value = a
-    bal.value = b
-    skew.value = s
-    spread.value = sp
-    pinning.value = pn
-    smile.value = sm
-    error.value = ''
-  } catch (e) {
-    error.value = `走勢讀取失敗：${e.message}`
-  }
+  // allSettled：單一端點失敗只少那一塊，不拖垮整頁（IV 微笑曾因端點 500 整頁走勢消失）
+  const urls = ['/api/volatility/strikes', '/api/volatility/balance', '/api/volatility/skew',
+    '/api/volatility/spread', '/api/research/pinning', '/api/volatility/smile']
+  const refs = [hist, bal, skew, spread, pinning, smile]
+  const results = await Promise.allSettled(urls.map(async (u) => {
+    const r = await fetch(u)
+    if (!r.ok) throw new Error(`${u} ${r.status}`)
+    return r.json()
+  }))
+  const failed = []
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') refs[i].value = r.value
+    else failed.push(r.reason.message)
+  })
+  error.value = failed.length ? `部分走勢讀取失敗：${failed.join('、')}` : ''
 }
 load()
 const timer = setInterval(load, 10000)
@@ -181,6 +178,7 @@ const pinningBalance = computed(() => {
     Object.entries(bins).map(([bin, v]) => ({ label: `${label} 距離 ${bin} 點`, n: v.n,
       h30: `${pct(v.h30.hit_rate)}（n=${v.h30.n}）`, h60: `${pct(v.h60.hit_rate)}（n=${v.h60.n}）` })))
 })
+const smileHasIv = computed(() => (smile.value?.rows ?? []).some((r) => r.call_iv != null || r.put_iv != null))
 const smileOption = computed(() => {
   const rows = smile.value?.rows ?? []
   if (!rows.length) return null
@@ -226,7 +224,8 @@ const smileOption = computed(() => {
       <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
       <template v-if="view === 'smile'">
         <Chart v-if="smileOption" :option="smileOption" label="各履約價 Call/Put IV 微笑曲線與成交量、未平倉柱" />
-        <p v-else class="empty">還沒有 option_quote 資料（PCR 需開啟才有量/OI）。</p>
+        <p v-else class="empty">還沒有 option_quote 資料（研究收集開啟後才有；量/OI 需 PCR 開啟）。</p>
+        <p v-if="smileOption && !smileHasIv" class="empty">IV 算不出來（缺期貨價或買賣價），先顯示量/OI 柱；報價恢復後曲線會自動出現。</p>
         <p class="empty">聰明錢判讀未在臺指驗證，只作異常檔位監控；OI 盤中是否更新待確認。</p>
       </template>
       <template v-else-if="view === 'hist'">
@@ -298,6 +297,7 @@ const smileOption = computed(() => {
             </tbody>
           </table>
         </div>
+        <p v-if="!pinningDist.length && !pinningBalance.length" class="empty">這段時間沒有研究紀錄，Pinning 統計還算不出來。</p>
         <p class="empty">假日順延/換約日時 proxy 會錯位，須人工核對；週契約結算區間規則未查證，未寫死時間。</p>
       </div>
     </section>

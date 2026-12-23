@@ -15,10 +15,9 @@ from compare import compare_file, ok, summary
 
 SPOT = "TSE.TW-Price"
 FUT_ROOTS = ("FITX", "FIMTX", "FITM", "FITE", "FITF", "FICDF", "FIQFF")
-# 精簡訂閱（2026-12-19）：期貨矩陣原本 7 種×日/夜×近/遠×9 欄位=252 個 item，
-# 計算只用台指期近月（FITXN近月）的 Price 與深度、其餘僅供顯示頁。
-# 改為：台指期近月保留 Price+量+深度（研究用），其他期貨只訂 Price 顯示；
-# Name/EachBid/EachAsk 計算未用、不再訂閱（顯示頁名稱改用代號、均買/均賣拿掉）。
+# 精簡訂閱（2026-12-19）：期貨矩陣原本 7 種×日/夜×近/遠×9 欄位=252 個 item。
+# 2026-12-23 均要看全部期貨列的量/口差/筆差：28 列全訂 Price+量+深度（168 個），
+# 研究用 depth 欄位仍只取台指期近月。Name/EachBid/EachAsk 計算未用、不訂閱。
 FUT_DEPTH_FIELDS = ("TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
                     "NWTotalAskContract", "NWTotalAskSize")
 STOCK_FIELDS = ("Bid", "Ask", "Price", "TotalVolume", "Volume")
@@ -72,14 +71,10 @@ class Engine:
     def base_items(self):
         f = self.cfg["futures"]
         items = {SPOT, "TPFI.TW-Price"}
-        for root in FUT_ROOTS:  # 其他期貨只訂 Price 顯示
+        for root in FUT_ROOTS:  # 顯示的 28 列全訂 Price+量+深度，日盤不含 N、夜盤含 N
             for n in ("", "N"):
                 for m in (f["near"], f["far"]):
-                    items.add(f"{root}{n}{m}.TF-Price")
-        # 台指期近月保留量與深度（研究用）：日盤代號不含 N、夜盤含 N，兩邊都要訂，
-        # 只訂夜盤會讓日盤成交量/口差/筆差全空（2026-12-21 實機發現）
-        for n in ("", "N"):
-            items |= {f"FITX{n}{f['near']}.TF-{fld}" for fld in FUT_DEPTH_FIELDS}
+                    items |= {f"{root}{n}{m}.TF-{fld}" for fld in ("Price", *FUT_DEPTH_FIELDS)}
         items |= {f"{code}.TW-{fld}" for code, _, _ in self.stocks for fld in STOCK_FIELDS}
         return items
 

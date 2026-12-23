@@ -1,7 +1,7 @@
 """python -m tests.test_collector（在專案根目錄執行，不需要 XQ）：DDE 訂閱失敗重試與看門狗判斷。"""
 from datetime import datetime
 
-from collector import Subscriber, stalled
+from collector import RELOGIN_COOLDOWN, Subscriber, relogin_due, run_relogin, stalled
 from store import Store
 
 
@@ -103,4 +103,15 @@ assert stalled(sat_2am, 1000, 900, 0)
 assert not stalled(sun_10am, 1000, 900, 0)
 assert not stalled(datetime(2026, 12, 7, 14, 0), 1000, 900, 0)  # 日夜盤之間
 
+# 自動重新登入判斷：沒帳密不試、冷卻內不試、冷卻過了才試
+assert not relogin_due(10000, 0, False)
+assert relogin_due(10000, 0, True)
+assert not relogin_due(10000, 10000 - RELOGIN_COOLDOWN + 1, True)
+assert relogin_due(10000, 10000 - RELOGIN_COOLDOWN, True)
+# run_relogin 結果寫 log、例外不往外拋（不可弄死 collector）
+s4 = Store(":memory:")
+run_relogin(s4, login_fn=lambda: True, dismiss_fn=lambda: False)
+run_relogin(s4, login_fn=lambda: False, dismiss_fn=lambda: True)
+run_relogin(s4, login_fn=lambda: (_ for _ in ()).throw(RuntimeError("no window")), dismiss_fn=lambda: False)
+assert [lv for lv, _ in logs(s4)] == ["INFO", "WARNING", "WARNING", "ERROR"], logs(s4)
 print("PASS")

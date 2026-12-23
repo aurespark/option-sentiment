@@ -7,6 +7,7 @@
 import argparse
 import csv
 import json
+import os
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ RETRY_SECONDS = 10   # advise/unadvise 失敗的 item 多久重試一次
 STALL_SECONDS = 60   # 交易時段內多久沒收到任何報價，視為訂閱已默默失效
 STALL_RETRY = 600    # 看門狗重連後還是沒報價，下一次重連至少隔這麼久（避免假日整天重連）
 RECONNECT_MAX = 60   # 重連退避上限（秒）
+RELOGIN_COOLDOWN = 600  # 自動重新登入冷卻（秒）：避免登入失敗時一直按登入被鎖帳號
 
 
 def stalled(now, now_ts, last_data, last_watchdog, connected_since=0):
@@ -35,6 +37,32 @@ def stalled(now, now_ts, last_data, last_watchdog, connected_since=0):
         return now_ts - last_data >= STALL_SECONDS
     start = max(connected_since or 0, last_watchdog or 0)
     return bool(start) and now_ts - start >= (STALL_RETRY if last_watchdog else STALL_SECONDS)
+
+
+def relogin_due(now_ts, last_attempt, have_creds):
+    """自動重新登入的純判斷：有帳密環境變數、且距上次嘗試已過冷卻才試。
+    觸發前提（長時間無資料）由 stalled() 把關，這裡只管冷卻與帳密。"""
+    return bool(have_creds) and now_ts - (last_attempt or 0) >= RELOGIN_COOLDOWN
+
+
+def run_relogin(store, login_fn=None, dismiss_fn=None):
+    """在背景執行緒跑：關伺服器錯誤對話框 → 若停在登入畫面就填帳密登入。
+    結果寫 log；例外只記 log，不可弄死 collector。帳密只由 xq_start 讀環境變數，
+    不經過這裡、不寫 log。login_fn/dismiss_fn 可注入供測試。"""
+    try:
+        if login_fn is None or dismiss_fn is None:
+            from xq_start import dismiss_server_error, login_if_window_open  # 延後載入避免循環 import
+            login_fn = login_fn or login_if_window_open
+            dismiss_fn = dismiss_fn or dismiss_server_error
+        if dismiss_fn():
+            store.log("xq", "WARNING", "自動重新登入：已關閉 XQ「伺服器錯誤」對話框（維護或伺服器未回應時登入不會成功）")
+        if login_fn():
+            store.log("xq", "INFO", "自動重新登入：XQ 停在登入畫面，已填帳密按登入，等報價恢復")
+        else:
+            store.log("xq", "WARNING", "自動重新登入：找不到登入視窗（XQ 可能已登入但沒報價，或未開啟），"
+                                       f"{RELOGIN_COOLDOWN // 60} 分鐘後若仍無資料再試")
+    except Exception as e:
+        store.log("xq", "ERROR", f"自動重新登入失敗：{type(e).__name__}: {e}，請手動確認 XQ 登入狀態")
 
 
 def _single_instance():
@@ -145,6 +173,22 @@ class LiveCollector:
         self.quotes, self.engine = {}, None
         self.status = {"connected": False, "last_data": None}
         self.ready, self.stop, self.done = threading.Event(), threading.Event(), threading.Event()
+        self._relogin_at, self._relogin_thread = 0.0, None
+
+    def _maybe_relogin(self, now, last_watchdog, connected_since):
+        """長時間無資料（stalled）時背景嘗試重新登入：中信早上自動登出後，
+        collector 整夜開著也能自己登回來。pywinauto 慢操作不阻塞收資料執行緒。"""
+        if self._relogin_thread and self._relogin_thread.is_alive():
+            return
+        have_creds = bool(os.getenv("CTS_USER") and os.getenv("CTS_PWD"))
+        if not relogin_due(time.time(), self._relogin_at, have_creds):
+            return
+        if not stalled(now, time.time(), self.status["last_data"], last_watchdog, connected_since):
+            return
+        self._relogin_at = time.time()
+        self.store.log("xq", "WARNING", "長時間沒有報價，嘗試自動重新登入 XQ（背景執行，不影響收資料）")
+        self._relogin_thread = threading.Thread(target=run_relogin, args=(self.store,), daemon=True)
+        self._relogin_thread.start()
 
     def _on_data(self, item, value):
         self.quotes[item] = value
@@ -174,6 +218,7 @@ class LiveCollector:
                 client.pump()
                 now = datetime.now().replace(microsecond=0)
                 mono = time.monotonic()
+                self._maybe_relogin(now, last_watchdog, connected_since)
                 if client.hconv is not None and stalled(now, time.time(), self.status["last_data"],
                                                         last_watchdog, connected_since):
                     # 連線還在但報價停了/從沒來過：訂閱可能已失效，斷開重連

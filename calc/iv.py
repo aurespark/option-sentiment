@@ -14,7 +14,7 @@ def _ncdf(x):
 
 
 def bs_price(s, k, t, sigma, call=True, r=RATE):
-    if s <= 0 or k <= 0 or t <= 0 or sigma <= 0:
+    if s is None or k is None or t is None or sigma is None or s <= 0 or k <= 0 or t <= 0 or sigma <= 0:
         return None
     d1 = (math.log(s / k) + (r + sigma ** 2 / 2) * t) / (sigma * math.sqrt(t))
     d2 = d1 - sigma * math.sqrt(t)
@@ -25,7 +25,7 @@ def bs_price(s, k, t, sigma, call=True, r=RATE):
 
 def implied_vol(price, s, k, t, call=True, r=RATE):
     """二分法反解；價格低於內含價值或無解回 None。"""
-    if price is None or price <= 0 or s <= 0 or k <= 0 or t <= 0:
+    if price is None or s is None or k is None or t is None or price <= 0 or s <= 0 or k <= 0 or t <= 0:
         return None
     intrinsic = max(s - k, 0) if call else max(k - s, 0)
     if price <= intrinsic:
@@ -43,7 +43,7 @@ def implied_vol(price, s, k, t, call=True, r=RATE):
 
 
 def delta(s, k, t, sigma, call=True, r=RATE):
-    if not sigma or s <= 0 or k <= 0 or t <= 0:
+    if not sigma or s is None or k is None or t is None or s <= 0 or k <= 0 or t <= 0:
         return None
     d1 = (math.log(s / k) + (r + sigma ** 2 / 2) * t) / (sigma * math.sqrt(t))
     return _ncdf(d1) if call else _ncdf(d1) - 1

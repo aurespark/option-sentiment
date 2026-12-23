@@ -97,8 +97,7 @@ def editable(cfg):
 
 
 # ---- 即時快照 ----
-# 精簡訂閱後只有台指期近月（FITXN近月）有量與深度，其餘期貨只有 Price，
-# 沒訂閱的欄位回 None（前端顯示 --），不是資料壞掉。
+# 期貨 28 列全訂 Price+量+深度（2026-12-23）；非交易時段的列沒值回 None（前端顯示 --）。
 FUT_FIELDS = {"price": "Price", "volume": "TotalVolume", "bid_contract": "NWTotalBidContract",
               "bid_size": "NWTotalBidSize", "ask_contract": "NWTotalAskContract", "ask_size": "NWTotalAskSize"}
 # 商品名稱寫死對照，不訂閱 Name 欄位（精簡訂閱省下的就是這類不變欄位）
@@ -275,16 +274,25 @@ def create_app(cfg, src):
         附前一交易日最後一分鐘 IV 對照（異常檔位監控）。到期星期 proxy、利率固定。"""
         latest = query("SELECT MAX(ts) FROM option_quote")[0][0]
         if not latest:
-            return {"rows": []}
+            return {"time": None, "futures": None, "rows": []}
         minute = latest[:16]
-        fut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (minute,))[0][0]
+
+        def fut_at(m):  # 該分鐘 research 沒期貨值時退回 market 最新一筆，缺值不讓端點 500
+            v = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (m,))[0][0]
+            if v is None:
+                r = query("SELECT futures FROM market WHERE futures IS NOT NULL AND substr(ts,1,16)<=? "
+                          "ORDER BY ts DESC LIMIT 1", (m,))
+                v = r[0][0] if r else None
+            return v
+
+        fut = fut_at(minute)
         prev_day = query("SELECT MAX(substr(ts,1,10)) FROM option_quote WHERE substr(ts,1,10) < ?",
                          (minute[:10],))[0][0]
         prev = {}
         if prev_day:
             pm = query("SELECT MAX(substr(ts,1,16)) FROM option_quote WHERE substr(ts,1,10)=?",
                        (prev_day,))[0][0]
-            pfut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (pm,))[0][0]
+            pfut = fut_at(pm)
             pt = years_to_expiry(datetime.strptime(pm, "%Y-%m-%d %H:%M"), cfg["options"]["contract"])
             for strike, cb, ca, pb, pa in query(
                     "SELECT strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask) "
@@ -461,6 +469,26 @@ def ensure_port_free(port):
     # shortcut: 檢查後放開、uvicorn 再綁，中間有極小競態；同機手動啟動可接受
 
 
+def pick_host(host, port):
+    """遠端看的 host（Tailscale IP）綁不到就退回本機，不要讓看盤設定拖垮收資料：
+    Tailscale 沒連上、IP 打錯、開機後服務還沒起來，都只影響手機看、本機照常收集。
+    0.0.0.0 一律退回：本服務沒有登入機制，對外開放等於誰都能改設定、停收資料。"""
+    import socket
+
+    if host == "127.0.0.1":
+        return host
+    if host in ("0.0.0.0", "::"):
+        print(f"警告：server host={host} 是對外開放，已退回 127.0.0.1；遠端看請設 Tailscale IP")
+        return "127.0.0.1"
+    with socket.socket() as s:
+        try:
+            s.bind((host, port))
+        except OSError:
+            print(f"警告：綁不到 {host}:{port}（Tailscale 沒連上或 IP 打錯），先只開本機 127.0.0.1，收資料不受影響")
+            return "127.0.0.1"
+    return host
+
+
 def main():
     import uvicorn
 
@@ -476,6 +504,7 @@ def main():
     if a.db:
         cfg["paths"]["db"] = a.db
     ensure_port_free(a.port)
+    host = pick_host(cfg.get("server", {}).get("host", "127.0.0.1"), a.port)
     col = LiveCollector(copy.deepcopy(cfg), Store(cfg["paths"]["db"]))
     col.stop_on_console_close()
     th = threading.Thread(target=col.run, name="collector", daemon=True)
@@ -486,7 +515,6 @@ def main():
         raise SystemExit("collector 30 秒內沒有啟動完成，已停止並斷開 DDE")
     app = create_app(cfg, col)
     # 網頁開著的 WebSocket 不擋停止；Claude 終端機分頁送不到 Ctrl+C，所以另開 PUT /api/shutdown
-    host = cfg.get("server", {}).get("host", "127.0.0.1")
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=a.port, timeout_graceful_shutdown=3))
     if host != "127.0.0.1":  # 本機 start.bat 檢查與瀏覽器仍走 127.0.0.1，另開一個同 app 伺服器
         local = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, timeout_graceful_shutdown=3))
