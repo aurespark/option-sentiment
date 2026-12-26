@@ -235,7 +235,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert e.legs["wed"]["info"]["code"] == "4" and e.legs["fri"]["info"]["code"] == "Y"
     e.tick(at(wed, 13, 45))
     assert e.legs["wed"]["info"]["expiry"] == "2026-12-30" and e.legs["wed"]["info"]["code"] == "5"
-    assert e.legs["fri"]["info"]["expiry"] == "2026-12-25" and e.legs["fri"]["info"]["code"] == "Y"
+    assert e.legs["fri"]["info"]["expiry"] == "2026-12-28" and e.legs["fri"]["info"]["code"] == "Y"
     assert any("TX5N12" in i for i in subs[-1]) and not any("TX4N12" in i for i in subs[-1])
     assert count(e, "log", "module='contract'") == 1
     assert {r[0] for r in e.store.db.execute("SELECT DISTINCT contract FROM research")} == {"週三", "週五"}

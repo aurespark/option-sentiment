@@ -373,8 +373,8 @@ def create_app(cfg, src):
     @app.get("/api/research/pinning")
     def get_pinning(start: Start = None, end: End = None, contract: Contract = None):
         """到期日 pinning 分層驗證（見 calc.aggregate.pinning_stats）：現貨到最近
-        50 點履約價距離、平衡價 30/60 分到達率，分到期/非到期日（星期×契約 proxy，
-        假日順延會錯位、結算區間未寫死）並加距離分箱。預設近 14 天、最長 31 天，
+        50 點履約價距離、平衡價 30/60 分到達率，分到期/非到期日（含假日順延、
+        結算區間未寫死）並加距離分箱。預設近 14 天、最長 31 天，
         每分鐘取最後一筆研究快照，避免把整月每秒資料撈出來。"""
         end = end or datetime.now()
         start = start or end - timedelta(days=14)

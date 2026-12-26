@@ -15,7 +15,8 @@ import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from engine import Engine, in_vol_window
+from calc.contract import in_session
+from engine import Engine
 from store import Store
 
 RETRY_SECONDS = 10   # advise/unadvise 失敗的 item 多久重試一次
@@ -30,8 +31,7 @@ def stalled(now, now_ts, last_data, last_watchdog, connected_since=0):
     只在交易時段判斷（週末/假日沒報價是正常的）。資料曾經流動過就停滯 60 秒觸發；
     從沒資料、或看門狗重連後仍沒資料，則拉長到 STALL_RETRY 才再試，避免整天重連
     反而把 XQ 訂閱數耗掉。"""
-    wd = now.weekday()  # 夜盤是週一到週五晚上，延續到隔天 05:00（週六凌晨也算）
-    if not (in_vol_window(now.time()) and (wd < 5 or (wd == 5 and now.hour < 5))):
+    if not in_session(now):  # 休市日/週末沒報價正常，不觸發看門狗與自動重新登入
         return False
     if last_data and last_data > last_watchdog:
         return now_ts - last_data >= STALL_SECONDS

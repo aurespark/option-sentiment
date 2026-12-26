@@ -60,6 +60,12 @@ assert "start" in calls
 deps, calls = fake([False])
 assert run(now=datetime(2026, 12, 24, 7, 30), **deps) == 5
 
+# 休市日早上：不重啟、回 0（2026-12-25 行憲紀念日、2027-01-01 元旦）
+for d in (datetime(2026, 12, 25, 7, 30), datetime(2027, 1, 1, 7, 30)):
+    deps, calls = fake([True])
+    assert run(now=d, **deps) == 0
+    assert [c for c in calls if isinstance(c, str)] == []
+
 # --force 繞過護欄（仍走正常 shutdown 順序）
 deps, calls = fake([False, True])
 assert run(force=True, now=datetime(2026, 12, 24, 10, 0), **deps) == 0

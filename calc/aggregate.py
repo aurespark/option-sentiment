@@ -186,10 +186,9 @@ def spread_stats(rows):
 
 
 def is_expiry_proxy(contract, t):
-    """到期日 proxy：週三契約×星期三、週五契約×星期五。
+    """是否實際結算日（含假日順延，見 calc.contract.is_expiry_day）。
 
-    # shortcut: research 只存契約文字、沒存到期日，假日順延這個 proxy 會錯位，
-    # 須人工核對；自動換約後結算日 13:45 起 contract 已是下一個契約，
+    # shortcut: research 只存契約文字、沒存到期日，靠星期+休市表推導；自動換約後結算日 13:45 起 contract 已是下一個契約，
     # 下午列自然算非到期。週契約結算價決定區間規則未查證前不寫死時間，
     # 所以只分到期日 vs 非到期日、不分結算區間前後。"""
     return is_expiry_day(contract, t.date())

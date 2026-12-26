@@ -1,6 +1,7 @@
 """早上排程重啟：中信 XQ 每天早上自動登出的主方案（collector 的 stall 自動重新登入是備援）。
 
-只在 05:10–08:30 空檔執行（夜盤 05:00 結束後、08:45 開盤前），時段外直接結束不重啟。
+只在交易日 05:10–08:30 空檔執行（夜盤 05:00 結束後、08:45 開盤前），
+休市日與時段外直接結束不重啟（--force 可繞過，供手動測試）。
 步驟：PUT /api/shutdown 正常停 collector（絕不強制結束）→ 等 port 釋放 →
 xq_start 重新登入 XQ 並等 DDE → 背景啟動 api.py → 輪詢 snapshot 確認起來。
 每一步寫 data/morning_restart.log 也印 stdout；失敗 exit code 非 0。
@@ -19,6 +20,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, time as dtime
 from pathlib import Path
+
+from calc.contract import is_trading_day
 
 BASE = Path(__file__).resolve().parent
 LOG_PATH = BASE / "data" / "morning_restart.log"
@@ -109,6 +112,9 @@ def run(force=False, now=None, log=None, shutdown=put_shutdown, is_up=snapshot_u
     """回 exit code：0 成功（含時段外護欄擋下）；非 0 失敗。相依函式可注入供測試。"""
     log = log or make_log()
     now = now or datetime.now()
+    if not force and not is_trading_day(now.date()):
+        log(f"今天 {now:%Y-%m-%d} 休市，不重啟。")
+        return 0
     if not force and not in_window(now):
         log(f"不在 05:10–08:30 空檔（現在 {now:%H:%M}），不重啟。手動測試請加 --force。")
         return 0

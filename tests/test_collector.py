@@ -102,6 +102,9 @@ assert stalled(mon_10am, 2000, 1900, 950)          # 資料恢復後又停滯 �
 assert stalled(sat_2am, 1000, 900, 0)
 assert not stalled(sun_10am, 1000, 900, 0)
 assert not stalled(datetime(2026, 12, 7, 14, 0), 1000, 900, 0)  # 日夜盤之間
+assert not stalled(datetime(2026, 12, 25, 10, 0), 1000, 900, 0)  # 休市日盤不觸發
+assert not stalled(datetime(2026, 12, 25, 16, 0), 1000, 900, 0)  # 休市當晚無夜盤
+assert stalled(datetime(2026, 12, 25, 2, 0), 1000, 900, 0)       # 12/24 夜盤尾段照常判斷
 
 # 自動重新登入判斷：沒帳密不試、冷卻內不試、冷卻過了才試
 assert not relogin_due(10000, 0, False)

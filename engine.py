@@ -8,7 +8,7 @@ from datetime import time, timedelta
 from pathlib import Path
 
 from calc.atm import option_symbol, strike_ladder, target_price
-from calc.contract import LEGS, resolve_contracts
+from calc.contract import LEGS, in_session, is_trading_day, resolve_contracts
 from calc.common import parse_number, round_to_strike
 from calc.volatility import apply_opening, balance, calc_block, pc_ratio, skew, skew_norm, spread_atm
 from calc.weighted import totals
@@ -119,12 +119,16 @@ class Engine:
             self.store.log("config", "INFO", "已套用新設定", now)
         self._guard("contract", self._check_contract, now)
         for at, name in TASKS:
+            # 休市日不跑日盤任務；夜盤匯出/研究匯出在假日清晨仍要跑（前一交易日夜盤）
+            if name in ("premarket", "spot_close", "export_day", "compare_day") \
+                    and not is_trading_day(now.date()):
+                continue
             if now.time() >= at and (now.date(), name) not in self.done:
                 self.done.add((now.date(), name))
                 self._guard(name, getattr(self, f"task_{name}"), now)
-        if in_vol_window(now.time()):
+        if in_session(now):  # 休市日不收資料（假日前一晚夜盤到清晨仍收，見 calc.contract）
             self._guard("volatility", self._volatility, now)
-        if in_weighted_window(now.time()):
+        if in_weighted_window(now.time()) and is_trading_day(now.date()):
             self._guard("weighted", self._weighted, now)
         self.store.commit()
 

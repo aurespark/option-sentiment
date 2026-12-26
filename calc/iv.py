@@ -1,6 +1,6 @@
 """Black-Scholes IV 反解與 Delta（歐式、無股息，期貨價當標的）。
 
-shortcut: 利率固定 1.5%、到期以星期×契約 proxy 推算，假日順延會錯；
+shortcut: 利率固定 1.5%；到期推導共用 calc.contract（含假日順延，休市表需年更）；
 IV 只作微笑形狀與異常檔位監控，不作定價依據。
 """
 import math
@@ -53,6 +53,6 @@ def delta(s, k, t, sigma, call=True, r=RATE):
 def years_to_expiry(now, contract=None):
     """距到期年數（到期推導共用 calc.contract，與自動換約同一套）。
     contract=None 用自動推導的當前契約；給契約文字則算該契約下一個到期日。
-    shortcut: 假日順延未處理。"""
+"""
     expiry = expiry_datetime(now, contract)
     return max((expiry - now).total_seconds(), 3600) / (365 * 86400)
