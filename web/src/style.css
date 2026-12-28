@@ -71,6 +71,10 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ticker .stat-label { margin: 0; }
 .ticker .contract { margin-left: auto; }
 .ticker .contract .badge { margin-left: .4rem; }
+.ticker .chg { font-size: .8rem; font-weight: 600; margin-left: .35rem; }
+.adr-line { margin: .45rem 0 0; color: var(--muted); font-size: .85rem; }
+.adr-page .adr-focus { margin-top: 1rem; }
+.adr-aux-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin-top: 1rem; }
 .alert { margin-top: 1rem; }
 
 /* ADR 重點條：折溢價% 與約影響點數是主角（紅溢價/綠折價），其餘小字輔助 */

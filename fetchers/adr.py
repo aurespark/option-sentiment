@@ -9,6 +9,8 @@ XQ DDE 官方文件明寫「不提供海外資訊輸出」（代碼表雖列 .US
   折溢價率 = (換算價 − 2330 收盤) / 2330 收盤（含長期結構溢價，不可直接當隔日漲幅；
              日盤 2330 為即時價、夜盤為收盤殘值）
   推估指數影響 = 折溢價率 × 權重（config [adr] weight，預設 0.44）× 加權指數
+    （絕對溢價含結構溢價，方向看溢價變化：基準 = 台股收盤時對應溢價，
+      增量點數 = (目前溢價 − 基準溢價) × 權重 × 加權指數）
 匯率敏感度：匯率升貶 1% 使換算價同向變動 1%（fx_sensitivity_twd = 換算價 × 1%），
 指數點數敏感度 = 權重 × (換算價×1% / 2330) × 加權指數，可拆匯率貢獻與 ADR 本身漲跌。
 """
@@ -47,18 +49,25 @@ def fetch_html(url, timeout=10):
         return r.read().decode("utf-8", errors="replace")
 
 
-def convert(adr_usd, usd_twd, tsmc_spot, index, weight=0.44):
-    """換算結果 dict；任一必要值缺失回 None 欄位，不假裝有值。"""
+def convert(adr_usd, usd_twd, tsmc_spot, index, weight=0.44, base_premium=None):
+    """換算結果 dict；任一必要值缺失回 None 欄位，不假裝有值。
+    base_premium：台股收盤時對應溢價（基準），溢價變化與增量點數以此為準。"""
     out = {"adr_usd": adr_usd, "usd_twd": usd_twd, "adr_twd": None,
            "adr_premium": None, "adr_index_points": None,
+           "adr_base_premium": base_premium, "adr_premium_change": None,
+           "adr_delta_points": None,
            "fx_sensitivity_twd": None, "fx_sensitivity_points": None}
     if adr_usd and usd_twd:
         out["adr_twd"] = adr_usd * usd_twd / 5
         out["fx_sensitivity_twd"] = out["adr_twd"] * 0.01  # 匯率變動 1% 的換算價影響
         if tsmc_spot:
             out["adr_premium"] = (out["adr_twd"] - tsmc_spot) / tsmc_spot
+            if base_premium is not None:
+                out["adr_premium_change"] = out["adr_premium"] - base_premium
             if index:
                 out["adr_index_points"] = out["adr_premium"] * weight * index
+                if out["adr_premium_change"] is not None:
+                    out["adr_delta_points"] = out["adr_premium_change"] * weight * index
                 out["fx_sensitivity_points"] = weight * (out["fx_sensitivity_twd"] / tsmc_spot) * index
     return out
 

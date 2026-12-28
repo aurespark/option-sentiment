@@ -6,6 +6,7 @@ import { diff, fmt, session, signed } from '../format.js'
 import Ladder from '../Ladder.vue'
 
 const props = defineProps({ snap: Object })
+const emit = defineEmits(['go'])
 const q = computed(() => props.snap?.quotes ?? {})
 // 總覽契約切換：預設最近到期 leg（snap.primary），切了四卡/梯形圖/價平設定一起換
 const picked = ref(null)
@@ -19,17 +20,18 @@ const judge = computed(() => vol.value[0])
 const pcr = computed(() => cur.value.pcr ?? props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
 const adr = computed(() => props.snap?.adr ?? {})
-const pct = (v) => (v == null ? '--' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`)
-// ADR 重點只看兩個：折溢價% 與換算台股約影響點數（正溢價紅、折價綠）；其餘降為小字輔助
-const adrDir = computed(() => {
-  const p = adr.value.adr_premium
-  if (p == null) return { cls: '', word: '尚無資料' }
-  return p >= 0 ? { cls: 'up', word: '▲ 溢價' } : { cls: 'down', word: '▼ 折價' }
-})
+const pp = (v) => (v == null ? '--' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)} 個百分點`)
+// 報價列：價格旁小字漲跌（紅漲綠跌）；基準 prev 由後端給（昨收/日盤收盤），無值顯示 --
+const prev = computed(() => props.snap?.prev ?? {})
+const chg = (cur, base) => signed(diff(cur, base))
 const ticker = computed(() => [
-  ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
-  ['台積電', fmt(q.value.tsmc)], ['台積電期', fmt(q.value.tsmc_futures)], ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc))],
-  ['櫃買指數', fmt(q.value.otc)],
+  ['加權指數', fmt(q.value.spot), chg(q.value.spot, prev.value.spot)],
+  ['台指期', fmt(q.value.futures), chg(q.value.futures, prev.value.futures)],
+  ['期現價差', signed(diff(q.value.futures, q.value.spot)).text, null],
+  ['台積電', fmt(q.value.tsmc), chg(q.value.tsmc, prev.value.tsmc)],
+  ['台積電期', fmt(q.value.tsmc_futures), chg(q.value.tsmc_futures, prev.value.tsmc_futures)],
+  ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc)).text, null],
+  ['櫃買指數', fmt(q.value.otc), null],
 ])
 // 雙契約同時收集：兩 leg 並列關鍵數字
 const legName = (leg) => {
@@ -66,9 +68,9 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
 <template>
   <div class="fit fit-dash">
     <section class="ticker" aria-label="報價">
-      <div v-for="[k, v] in ticker" :key="k" class="stat">
+      <div v-for="[k, v, c] in ticker" :key="k" class="stat">
         <p class="stat-label">{{ k }}</p>
-        <p class="stat-value" :class="v.cls">{{ v.text ?? v }}</p>
+        <p class="stat-value">{{ v }}<small v-if="c" class="chg" :class="c.cls">{{ c.text }}</small></p>
       </div>
       <div v-if="snap?.contracts" class="stat contract">
         <p class="stat-label">選擇權契約<span v-if="snap.contracts.auto" class="badge badge-sm">自動換約</span></p>
@@ -80,13 +82,9 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
       </div>
     </section>
 
-    <!-- ADR 重點條：折溢價% 與約影響點數放大，輔助數字小字 -->
-    <section class="adr-focus" :class="adrDir.cls" aria-label="台積電 ADR 折溢價">
-      <span class="adr-focus-title">台積電 ADR</span>
-      <span class="adr-focus-main"><small>折溢價</small><b>{{ pct(adr.adr_premium) }}</b><em>{{ adrDir.word }}</em></span>
-      <span class="adr-focus-main"><small>換算台股約影響台指</small><b>{{ signed(adr.adr_index_points, 0).text }} 點</b></span>
-      <span class="adr-focus-aux">ADR {{ fmt(adr.adr_usd) }} USD・USD/TWD {{ fmt(adr.usd_twd, 3) }}・換算 {{ fmt(adr.adr_twd) }}・匯率1%影響 {{ signed(adr.fx_sensitivity_points, 0).text }} 點（含結構溢價）</span>
-    </section>
+    <!-- ADR 已分出獨立頁，總覽只留一行小字 -->
+    <p class="adr-line">台積電 ADR 溢價變化 {{ pp(adr.adr_premium_change) }}・約影響台指 {{ signed(adr.adr_delta_points, 0).text }} 點
+      <button type="button" class="btn btn-quiet btn-sm" @click="emit('go', 'Adr')">看 ADR 頁</button></p>
 
     <div v-if="errors.length" class="alert alert-danger" role="alert">
       <div class="alert-body">

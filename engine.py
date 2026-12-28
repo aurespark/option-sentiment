@@ -167,9 +167,21 @@ class Engine:
         from fetchers.adr import convert
         raw = self.adr_source.get() if self.adr_source else {}
         spot = parse_number(self.q.get(SPOT)) or self.store.latest_daily("spot_close", now.date())
+        # 漲跌基準：加權/台積電用昨收；期貨日盤用昨收、夜盤用當日日盤收盤（13:45 記錄）
+        before = now.date() - timedelta(days=1)
+        night = now.time() >= time(15) or now.time() < time(8, 45)
+        fut_base_date = now.date() if night else before
+        self.latest["prev"] = {
+            "spot": self.store.latest_daily("spot_close", before),
+            "tsmc": self.store.latest_daily("tsmc_close", before),
+            "futures": self.store.latest_daily("fut_close", fut_base_date),
+            "tsmc_futures": self.store.latest_daily("tsmc_fut_close", fut_base_date)}
+        # ADR 基準溢價：最近一次台股收盤（13:45）記錄的對應溢價
+        base = self.store.latest_daily("adr_base_premium", now.date())
         self.latest["adr"] = {**convert(raw.get("adr_usd"), raw.get("usd_twd"),
                                          parse_number(self.q.get("2330.TW-Price")), spot,
-                                         float(self.cfg.get("adr", {}).get("weight", 0.44))),
+                                         float(self.cfg.get("adr", {}).get("weight", 0.44)),
+                                         base_premium=base),
                               "ts": raw.get("ts")}
 
     def _volatility(self, now):
@@ -318,6 +330,16 @@ class Engine:
             self.store.log("spot_close", "WARNING", "沒有現貨價格，跳過記錄收盤價", now)
             return
         self.store.set_daily(now.date(), "spot_close", v)
+        # 漲跌基準與 ADR 基準溢價：13:45 一併記錄（無值就不記，顯示 -- 不假裝）
+        near = self.cfg["futures"]["near"]
+        for key, item in (("tsmc_close", "2330.TW-Price"), ("fut_close", f"FITX{near}.TF-Price"),
+                          ("tsmc_fut_close", f"FICDF{near}.TF-Price")):
+            x = parse_number(self.q.get(item))
+            if x:
+                self.store.set_daily(now.date(), key, x)
+        adr = self.latest.get("adr") or {}
+        if adr.get("adr_premium") is not None:
+            self.store.set_daily(now.date(), "adr_base_premium", adr["adr_premium"])
 
     def task_export_day(self, now):
         d = now.date()

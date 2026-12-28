@@ -9,6 +9,12 @@ assert abs(r["adr_index_points"] - 0.0852 * 0.44 * 37870.34) < 5, r
 assert abs(r["fx_sensitivity_twd"] - r["adr_twd"] * 0.01) < 1e-9  # 匯率 1% → 換算價 1%
 assert r["fx_sensitivity_points"] > 0
 # 無值降級：缺 ADR/匯率/2330/指數不假裝
+# 溢價變化：基準 8.51% → 目前 7.15%，增量點數為負（方向訊號，不看絕對溢價）
+r2 = convert(343.76, 33.04, 2120, 37870.34, base_premium=0.0851)
+assert abs(r2["adr_premium"] - 0.0715) < 0.001, r2
+assert abs(r2["adr_premium_change"] - (0.0715 - 0.0851)) < 0.001, r2
+assert r2["adr_delta_points"] < 0 and abs(r2["adr_delta_points"] - (-226)) < 30, r2
+assert convert(343.76, 33.04, 2120, 37870)["adr_delta_points"] is None  # 無基準不假裝
 assert convert(None, 33.0, 2120, 37870)["adr_twd"] is None
 assert convert(348.11, None, 2120, 37870)["adr_premium"] is None
 assert convert(348.11, 33.043, None, 37870)["adr_twd"] is not None

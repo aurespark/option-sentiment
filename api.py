@@ -155,6 +155,7 @@ def snapshot(cfg, src):
                    "tsmc_futures": tsmc_futures_value(q, latest.get("time") or datetime.now(), near),
                    "otc": parse_number(q.get("TPFI.TW-Price"))},
         "adr": latest.get("adr"),  # ADR 換算（Investing 抓取，含結構溢價，見 fetchers/adr.py）
+        "prev": latest.get("prev"),  # 漲跌基準（昨收/日盤收盤，engine 13:45 記錄，無值前端顯示 --）
         "atm": latest.get("atm"),
         # 雙契約實際推導結果；engine 還沒 tick 就用現在時間推導
         "contracts": latest.get("contracts") or {"auto": bool(cfg["options"].get("auto", True)),
@@ -440,6 +441,17 @@ def create_app(cfg, src):
                 "index_candles": index_candles, "strike_candles": strike_candles,
                 "balance": bal_obj,
                 "balance_price": (bal_obj or {}).get("price", bal[0][0] if bal else None)}
+
+    @app.get("/api/adr/history")
+    def get_adr_history():
+        """ADR 折溢價歷史（research 存表，每分鐘平均，近 3 天）：ADR 頁趨勢圖用。
+        無資料回空陣列，不假裝。"""
+        since = (datetime.now() - timedelta(days=3)).strftime(TS)
+        rows = query("SELECT substr(ts,1,16), AVG(adr_premium), AVG(adr_usd), AVG(usd_twd) "
+                     "FROM research WHERE ts>=? AND adr_premium IS NOT NULL GROUP BY 1 ORDER BY 1",
+                     (since,))
+        return {"rows": [{"time": t, "premium": pr, "adr_usd": a, "usd_twd": f}
+                         for t, pr, a, f in rows]}
 
     @app.get("/api/volatility/spread")
     def get_spread(start: Start = None, end: End = None, contract: Contract = None):

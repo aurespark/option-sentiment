@@ -10,6 +10,7 @@ import SettingsIcon from '@master/icons-vue/native/16/soft/settings'
 import TableIcon from '@master/icons-vue/native/16/soft/table'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { liveState } from './format.js'
+import Adr from './views/Adr.vue'
 import Dashboard from './views/Dashboard.vue'
 import Gap from './views/Gap.vue'
 import History from './views/History.vue'
@@ -19,7 +20,7 @@ import Settings from './views/Settings.vue'
 import Strikes from './views/Strikes.vue'
 
 // [名稱, 圖示, 頁面]；收合時只顯示圖示
-const TABS = { Dashboard: ['總覽', DashboardIcon, Dashboard], Options: ['T 字報價', TableIcon, Options], Strikes: ['上下 5 檔', ChartBarIcon, Strikes], Gap: ['缺口監控', ChartBarIcon, Gap],
+const TABS = { Dashboard: ['總覽', DashboardIcon, Dashboard], Options: ['T 字報價', TableIcon, Options], Strikes: ['上下 5 檔', ChartBarIcon, Strikes], Gap: ['缺口監控', ChartBarIcon, Gap], Adr: ['ADR', ChartLineIcon, Adr],
   History: ['波動 / 權值股走勢', ChartLineIcon, History], Settings: ['設定', SettingsIcon, Settings], Log: ['Log', FileTextIcon, LogView] }
 const tab = ref('Dashboard')
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') === '1')
@@ -78,7 +79,7 @@ const state = computed(() => liveState(wsOpen.value, snap.value))
         <span class="topline-title">選擇權市場情緒</span>
         <p class="badge badge-dot status" :class="BADGE[state.level]">{{ state.text }}</p>
       </div>
-      <component :is="TABS[tab][2]" :snap="snap" />
+      <component :is="TABS[tab][2]" :snap="snap" @go="tab = $event" />
     </main>
 
     <dialog id="nav-drawer" class="dialog dialog-drawer dialog-drawer-start" closedby="any" aria-label="頁面選單">
