@@ -73,7 +73,9 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ticker .chg { font-size: .72rem; font-weight: 600; margin-left: .35rem; }
 .adr-line { margin: .45rem 0 0; color: var(--muted); font-size: .85rem; }
 .adr-page .adr-focus { margin-top: 1rem; }
-.adr-aux-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin-top: 1rem; }
+.adr-aux-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; margin-top: .6rem; }
+.adr-aux-grid .card { --card-padding: .45rem .7rem; --stat-size: 1.05rem; }
+.adr-aux-grid .stat-label { font-size: .75rem; }
 .alert { margin-top: 1rem; }
 
 /* ADR 重點條：折溢價% 與約影響點數是主角（紅溢價/綠折價），其餘小字輔助 */
@@ -82,7 +84,7 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .adr-focus.down { border-left-color: var(--put); background: var(--put-soft); }
 .adr-focus-title { font-family: var(--text); font-weight: 700; }
 .adr-focus-main small { display: block; color: var(--muted); font-size: .72rem; line-height: 1.2; }
-.adr-focus-main b { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+.adr-focus-main b { font-size: 1.3rem; font-weight: 700; line-height: 1.1; }
 .adr-focus.up .adr-focus-main b, .adr-focus.up .adr-focus-main em { color: var(--call); }
 .adr-focus.down .adr-focus-main b, .adr-focus.down .adr-focus-main em { color: var(--put); }
 .adr-focus-main em { font-style: normal; font-weight: 700; margin-left: .4rem; }
