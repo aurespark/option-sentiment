@@ -135,10 +135,10 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ladder tbody tr + tr td, .ladder tbody tr + tr th { border-top: 1px solid #eef0f3; }
 .ladder tr.atm td, .ladder tr.atm th { background: rgba(122, 90, 248, .10); font-weight: 700; }
 .ladder tr.marked:not(.atm) td, .ladder tr.marked:not(.atm) th { background: rgba(232, 161, 58, .10); }
-.ladder .strike { text-align: center; font-size: .95rem; font-weight: 700; }
+.ladder .strike { text-align: center; font-size: 15px; font-weight: 700; }
 .ladder .strike small { display: block; font-size: .68rem; font-weight: 400; color: var(--muted); font-family: var(--text); }
 /* shortcut: 不可用 .price，會撞 Master UI Price 元件大字（2026-12-28 根因） */
-.ladder .lpx { background: rgba(70, 130, 220, .12); color: #2f5fb3; font-weight: 600; text-align: center; font-size: .8rem; }
+.ladder .lpx { background: rgba(70, 130, 220, .12); color: #2f5fb3; font-weight: 600; text-align: center; font-size: 15px; line-height: 1.25; }
 
 .ladder .qbar, .ladder .vbar { position: relative; display: block; height: 1rem; background: rgba(127, 127, 127, .12); border-radius: 2px; }
 .ladder .qbar i, .ladder .vbar i { position: absolute; top: 0; height: 100%; border-radius: 2px; }
@@ -147,7 +147,7 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ladder .vol.c .vbar i { right: 0; background: #f0a35e; }
 .ladder .vol.p .vbar i { left: 0; background: #f0a35e; }
 .ladder .vbar i.neg { background: #9fc7e8; }
-.ladder .qbar b, .ladder .vbar b { position: absolute; top: 0; font-size: .72rem; line-height: 1rem; font-weight: 600; }
+.ladder .qbar b, .ladder .vbar b { position: absolute; top: 0; font-size: 11px; line-height: 1rem; font-weight: 600; }
 .ladder .qbar.buy b, .ladder .vol.c .vbar b { right: .25rem; }
 .ladder .qbar.sell b, .ladder .vol.p .vbar b { left: .25rem; }
 .ladder .none { color: var(--muted); display: block; text-align: center; }

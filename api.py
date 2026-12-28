@@ -420,8 +420,10 @@ def create_app(cfg, src):
         for r, (typ, strength) in zip(rows, sr_strength(rows)):
             r["sr_type"], r["sr_strength"] = typ, strength
         day = minute[:10] + " 08:00"
-        index_candles = candles(query("SELECT ts, spot FROM market WHERE ts>=? AND spot IS NOT NULL ORDER BY ts",
-                                      (day,)))
+        # 加權 K 線只畫日盤 09:00-13:30，夜盤 spot 是收盤常數不畫（均 2026-12-28）
+        index_candles = candles(query(
+            "SELECT ts, spot FROM market WHERE ts>=? AND spot IS NOT NULL "
+            "AND substr(ts,12,5) BETWEEN '09:00' AND '13:30' ORDER BY ts", (day,)))
         strike_candles = {}
         strikes = [r["strike"] for r in rows]
         if strikes:

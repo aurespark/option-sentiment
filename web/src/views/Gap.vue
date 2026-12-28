@@ -61,7 +61,9 @@ const indexOption = computed(() => {
   if (gap.value?.balance_price != null)
     lines.push({ yAxis: gap.value.balance_price, lineStyle: { color: '#7a4fa0', type: 'dashed', width: 2 },
       label: { formatter: `平衡價 ${fmt(gap.value.balance_price, 0)}`, color: '#7a4fa0' } })
-  return candleOption(gap.value?.index_candles, lines, '加權指數')
+  // 只留日盤 09:00-13:30，夜盤不畫 K 線（後端已濾，前端再擋一次舊版）
+  const dayCandles = (gap.value?.index_candles ?? []).filter((c) => c[0].slice(11, 16) >= '09:00' && c[0].slice(11, 16) <= '13:30')
+  return candleOption(dayCandles, lines, '加權指數')
 })
 const pickedOption = computed(() => {
   if (!picked.value) return null
@@ -99,9 +101,9 @@ const pickedOption = computed(() => {
     </section>
 
     <section class="area-chart" aria-labelledby="h-gap-index">
-      <h2 id="h-gap-index">加權指數 K 線<small>5 分鐘・壓力支撐未驗證</small></h2>
+      <h2 id="h-gap-index">加權指數 K 線<small>日盤 09:00–13:30・5 分鐘・壓力支撐未驗證</small></h2>
       <Chart v-if="indexOption" :option="indexOption" label="加權指數 5 分鐘 K 線與壓力、支撐、平衡價水平線" />
-      <p v-else class="empty">今天還沒有現貨紀錄。</p>
+      <p v-else class="empty">非日盤時段（09:00–13:30），加權指數不畫 K 線；夜盤看梯表與平衡價。</p>
     </section>
 
     <section class="area-chart" aria-labelledby="h-gap-picked">
