@@ -20,13 +20,16 @@ const pcr = computed(() => cur.value.pcr ?? props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
 const adr = computed(() => props.snap?.adr ?? {})
 const pct = (v) => (v == null ? '--' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`)
+// ADR 重點只看兩個：折溢價% 與換算台股約影響點數（正溢價紅、折價綠）；其餘降為小字輔助
+const adrDir = computed(() => {
+  const p = adr.value.adr_premium
+  if (p == null) return { cls: '', word: '尚無資料' }
+  return p >= 0 ? { cls: 'up', word: '▲ 溢價' } : { cls: 'down', word: '▼ 折價' }
+})
 const ticker = computed(() => [
   ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
   ['台積電', fmt(q.value.tsmc)], ['台積電期', fmt(q.value.tsmc_futures)], ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc))],
-  ['ADR(USD)', fmt(adr.value.adr_usd)], ['USD/TWD', fmt(adr.value.usd_twd, 3)],
-  ['ADR換算', fmt(adr.value.adr_twd)], ['ADR折溢價', pct(adr.value.adr_premium)],
-  ['ADR推估點數', signed(adr.value.adr_index_points, 0)],
-  ['匯率1%影響', signed(adr.value.fx_sensitivity_points, 0)], ['櫃買指數', fmt(q.value.otc)],
+  ['櫃買指數', fmt(q.value.otc)],
 ])
 // 雙契約同時收集：兩 leg 並列關鍵數字
 const legName = (leg) => {
@@ -75,6 +78,14 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
               :checked="leg === l" @change="picked = l" />{{ legName(l) }}</label>
         </div>
       </div>
+    </section>
+
+    <!-- ADR 重點條：折溢價% 與約影響點數放大，輔助數字小字 -->
+    <section class="adr-focus" :class="adrDir.cls" aria-label="台積電 ADR 折溢價">
+      <span class="adr-focus-title">台積電 ADR</span>
+      <span class="adr-focus-main"><small>折溢價</small><b>{{ pct(adr.adr_premium) }}</b><em>{{ adrDir.word }}</em></span>
+      <span class="adr-focus-main"><small>換算台股約影響台指</small><b>{{ signed(adr.adr_index_points, 0).text }} 點</b></span>
+      <span class="adr-focus-aux">ADR {{ fmt(adr.adr_usd) }} USD・USD/TWD {{ fmt(adr.usd_twd, 3) }}・換算 {{ fmt(adr.adr_twd) }}・匯率1%影響 {{ signed(adr.fx_sensitivity_points, 0).text }} 點（含結構溢價）</span>
     </section>
 
     <div v-if="errors.length" class="alert alert-danger" role="alert">

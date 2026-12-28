@@ -73,6 +73,18 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ticker .contract .badge { margin-left: .4rem; }
 .alert { margin-top: 1rem; }
 
+/* ADR 重點條：折溢價% 與約影響點數是主角（紅溢價/綠折價），其餘小字輔助 */
+.adr-focus { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1.6rem; margin-top: .6rem; padding: .45rem 1rem; background: var(--sheet); border: 1px solid var(--rule); border-left: 6px solid var(--rule); }
+.adr-focus.up { border-left-color: var(--call); background: var(--call-soft); }
+.adr-focus.down { border-left-color: var(--put); background: var(--put-soft); }
+.adr-focus-title { font-family: var(--text); font-weight: 700; }
+.adr-focus-main small { display: block; color: var(--muted); font-size: .72rem; line-height: 1.2; }
+.adr-focus-main b { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+.adr-focus.up .adr-focus-main b, .adr-focus.up .adr-focus-main em { color: var(--call); }
+.adr-focus.down .adr-focus-main b, .adr-focus.down .adr-focus-main em { color: var(--put); }
+.adr-focus-main em { font-style: normal; font-weight: 700; margin-left: .4rem; }
+.adr-focus-aux { margin-left: auto; color: var(--muted); font-size: .8rem; }
+
 /* ---- 總覽：關鍵數字列 → 蝴蝶圖＋右側明細 → 其他資料（一次一組） ---- */
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-top: 1rem; }
 .kpi { --card-padding: .8rem 1rem; --stat-size: 1.7rem; }
@@ -219,7 +231,7 @@ tr.atm th { background: var(--atm); }
 
   /* 總覽：報價列、關鍵數字固定高，蝴蝶圖與側欄吃掉剩下高度 */
   .fit-dash { display: flex; flex-direction: column; gap: .75rem; padding-top: 0; }
-  .fit-dash .kpis, .fit-dash .stage { margin-top: 0; }
+  .fit-dash .kpis, .fit-dash .stage, .fit-dash .adr-focus { margin-top: 0; }
   .fit-dash .stage { flex: 1; min-height: 0; align-items: stretch; }
   .fit-dash .hero { min-height: 0; overflow: auto; }
   /* shortcut: table 的 height 不含 caption，先扣掉 caption 約 2rem 高；caption 字級或行數改了要一起調 */
