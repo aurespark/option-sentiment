@@ -1,8 +1,8 @@
 <script setup>
 import { computed, ref } from 'vue'
-import Chart from '../Chart.vue'
+import WeightedPie from '../WeightedPie.vue'
 import CustomAtm from '../CustomAtm.vue'
-import { diff, fmt, session, signed } from '../format.js'
+import { diff, fmt, signed } from '../format.js'
 import Ladder from '../Ladder.vue'
 
 const props = defineProps({ snap: Object })
@@ -46,23 +46,9 @@ const legRows = computed(() => ['wed', 'fri'].map((leg) => {
     pcr: l.pcr?.enabled ? l.pcr.volume?.ratio : null }
 }))
 const bal = computed(() => judge.value?.balance)
-// 權值股買賣力道圓餅圖：買進 vs 賣出占比；紅漲綠跌，色值同 style.css --call/--put
-const hasWeighted = computed(() => (w.value.buy ?? 0) + (w.value.sell ?? 0) > 0)
-const weightedPie = computed(() => ({
-  tooltip: { trigger: 'item' },
-  legend: { bottom: 0 },
-  series: [{ type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'],
-    label: { formatter: '{b} {d}%', color: '#1d2433' },
-    data: [{ name: '買進', value: w.value.buy ?? 0, itemStyle: { color: '#c8102e' } },
-           { name: '賣出', value: w.value.sell ?? 0, itemStyle: { color: '#0e7c4a' } }] }],
-}))
-// 右下卡片一次只開一組，整頁才放得進一個畫面
-const PANELS = { contracts: '雙契約', detail: '明細', blocks: '兩組區塊', futures: '期貨', weighted: '權值股' }
+// 右下只留兩分頁（2026-12-28 定案）：雙契約+明細合併、權值股小圓餅；期貨/權值股完整版在獨立頁
+const PANELS = { contracts: '雙契約明細', weighted: '權值股' }
 const panel = ref('contracts')
-// 兩組區塊轉成直的（列 = 指標、欄 = 區塊），塞得進側欄
-const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put 波動', 'put_vol'], ['C-P 波動', 'cp_vol', 1],
-  ['價平 Call', 'atm_call_vol'], ['價平 Put', 'atm_put_vol'], ['開盤 Call', 'open_call_vol'], ['開盤 Put', 'open_put_vol'],
-  ['Call 進退', 'call_adv', 1], ['Put 進退', 'put_adv', 1], ['進退差', 'adv_diff', 1]]
 </script>
 
 <template>
@@ -146,7 +132,8 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
           </div>
 
           <div class="side-scroll">
-            <table v-if="panel === 'contracts'" class="table table-compact">
+            <template v-if="panel === 'contracts'">
+            <table class="table table-compact">
               <thead><tr class="table-row"><th class="table-heading" scope="col">契約</th>
                 <th class="table-heading table-numeric" scope="col">判斷價平</th>
                 <th class="table-heading table-numeric" scope="col">C-P</th>
@@ -164,7 +151,7 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
                 </tr>
               </tbody>
             </table>
-            <dl v-else-if="panel === 'detail'" class="data-list">
+            <dl class="data-list">
               <div class="data-list-item"><dt class="data-list-term">C、P 差距最小</dt><dd class="data-list-value">{{ bal ? `${fmt(bal.closest_strike)}（差 ${signed(bal.closest_diff).text}）` : '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">平衡價計入檔數</dt><dd class="data-list-value">{{ bal?.n ?? '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">開盤 Call / Put</dt><dd class="data-list-value">{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
@@ -176,45 +163,14 @@ const BLOCK_ROWS = [['價平', 'atm_strike'], ['Call 波動', 'call_vol'], ['Put
               <div class="data-list-item"><dt class="data-list-term">PC ratio 成交量（上下5檔）</dt><dd class="data-list-value">{{ pcr.enabled ? fmt(pcr.volume?.ratio, 3) : '未啟用' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">PC ratio 未平倉（上下5檔）</dt><dd class="data-list-value">{{ pcr.enabled ? fmt(pcr.oi?.ratio, 3) : '未啟用' }}</dd></div>
             </dl>
-            <p v-if="panel === 'detail'" class="more-note">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
+            <p class="more-note">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
 
-            <table v-else-if="panel === 'blocks'" class="table table-compact">
-              <thead><tr class="table-row"><th class="table-heading" scope="col"><span class="sr-only">指標</span></th>
-                <th v-for="v in vol" :key="v.block" class="table-heading table-numeric" scope="col">{{ v.block }}</th></tr></thead>
-              <tbody>
-                <tr v-for="[name, key, sign] in BLOCK_ROWS" :key="key" class="table-row">
-                  <th class="table-cell table-primary" scope="row">{{ name }}</th>
-                  <td v-for="v in vol" :key="v.block" class="table-cell table-numeric" :class="sign ? signed(v[key]).cls : ''">{{ sign ? signed(v[key]).text : fmt(v[key]) }}</td>
-                </tr>
-                <tr class="table-row"><th class="table-cell table-primary" scope="row">有效檔數</th>
-                  <td v-for="v in vol" :key="v.block" class="table-cell table-numeric">{{ v.valid_call }} / {{ v.valid_put }}</td></tr>
-                <tr class="table-row" v-if="!vol.length"><td colspan="3" class="table-cell empty">不在記錄時段，或還沒收到報價。</td></tr>
-              </tbody>
-            </table>
 
-            <table v-else-if="panel === 'futures'" class="table table-compact">
-              <caption class="more-note">{{ session(snap?.time) === 'night' ? '夜盤' : '日盤' }}・口差/筆差 = 委買 − 委賣・-- 為該時段無報價</caption>
-              <thead><tr class="table-row"><th class="table-heading" scope="col">商品</th><th class="table-heading table-numeric" scope="col">成交</th><th class="table-heading table-numeric" scope="col">成交量</th>
-                <th class="table-heading table-numeric" scope="col">口差</th><th class="table-heading table-numeric" scope="col">筆差</th></tr></thead>
-              <tbody>
-                <tr class="table-row" v-for="r in rows" :key="r.symbol">
-                  <th class="table-cell table-primary" scope="row">{{ r.name }}<small> {{ r.symbol }}</small></th><td class="table-cell table-numeric">{{ fmt(r.price) }}</td><td class="table-cell table-numeric">{{ fmt(r.volume, 0) }}</td>
-                  <td class="table-cell table-numeric" :class="signed(r.diff_contract, 0).cls">{{ signed(r.diff_contract, 0).text }}</td>
-                  <td class="table-cell table-numeric" :class="signed(r.diff_size, 0).cls">{{ signed(r.diff_size, 0).text }}</td>
-                </tr>
-                <tr class="table-row" v-if="!rows.length"><td colspan="5" class="table-cell empty">還沒收到期貨報價。</td></tr>
-              </tbody>
-            </table>
+            </template>
 
             <template v-else>
-            <Chart v-if="hasWeighted" :option="weightedPie" label="權值股買進與賣出占比圓餅圖" style="height:16rem" />
-            <p v-else class="empty">夜盤無權值股力道（09:00–13:30 才有）。</p>
-            <dl class="data-list">
-              <div v-for="[k, v, c] in [['總量', fmt(w.total_vol, 0)], ['瞬間量', fmt(w.instant_vol, 0)], ['金額', fmt(w.amount, 0)], ['買進', fmt(w.buy, 0)], ['賣出', fmt(w.sell, 0)], ['買賣差', signed(w.diff, 0).text, signed(w.diff, 0).cls]]" :key="k" class="data-list-item">
-                <dt class="data-list-term">{{ k }}</dt><dd class="data-list-value"><span :class="c">{{ v }}</span></dd>
-              </div>
-            </dl>
-            <p class="more-note">09:00–13:30 記錄</p>
+            <WeightedPie :w="w" height="11rem" />
+            <p class="more-note">買賣差 <span :class="signed(w.diff, 0).cls">{{ signed(w.diff, 0).text }}</span>・完整數字見「期貨 / 權值股」頁</p>
             </template>
           </div>
         </section>
