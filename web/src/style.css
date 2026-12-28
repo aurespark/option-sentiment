@@ -59,19 +59,18 @@ h2 small { font-weight: 400; color: var(--muted); font-size: .8rem; }
 }
 main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 1480px; margin: 0 auto; }  /* shell 格線裡 margin:auto 會讓它不撐滿欄寬，所以明寫 width */
 
-/* ---- 報價列 ---- */
+/* ---- 報價列：固定格子，數字變動不縮放閃爍 ---- */
 .ticker {
-  display: flex; flex-wrap: wrap; margin: 0 -1.25rem; padding: .6rem 1.25rem;
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(13rem, 1.4fr);
+  margin: 0 -1.25rem; padding: .45rem 1.25rem;
   background: var(--sheet); border-bottom: 1px solid var(--rule);
 }
-.ticker { gap: .4rem 0; }
-.ticker .stat { padding: 0 1.1rem; border-left: 1px solid var(--rule); }
+.ticker .stat { padding: 0 .7rem; border-left: 1px solid var(--rule); min-width: 0; }
 .ticker .stat:first-child { padding-left: 0; border-left: 0; }
-.ticker .stat-value { font-size: 1.3rem; font-weight: 600; margin: 0; }
-.ticker .stat-label { margin: 0; }
-.ticker .contract { margin-left: auto; }
+.ticker .stat-value { font-size: 1.08rem; font-weight: 600; margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ticker .stat-label { margin: 0; font-size: .75rem; white-space: nowrap; }
 .ticker .contract .badge { margin-left: .4rem; }
-.ticker .chg { font-size: .8rem; font-weight: 600; margin-left: .35rem; }
+.ticker .chg { font-size: .72rem; font-weight: 600; margin-left: .35rem; }
 .adr-line { margin: .45rem 0 0; color: var(--muted); font-size: .85rem; }
 .adr-page .adr-focus { margin-top: 1rem; }
 .adr-aux-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; margin-top: 1rem; }
@@ -90,17 +89,18 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .adr-focus-aux { margin-left: auto; color: var(--muted); font-size: .8rem; }
 
 /* ---- 總覽：關鍵數字列 → 蝴蝶圖＋右側明細 → 其他資料（一次一組） ---- */
-.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin-top: 1rem; }
-.kpi { --card-padding: .8rem 1rem; --stat-size: 1.7rem; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; margin-top: .6rem; }
+.kpi { --card-padding: .4rem .7rem; --stat-size: 1.25rem; }
 .kpi .stat-label small { margin-left: .4rem; color: var(--muted); font-size: .75rem; }
-.kpi .stat-description { margin: .15rem 0 0; }
+.kpi .stat-description { margin: .05rem 0 0; font-size: .75rem; white-space: nowrap; }
+.kpi .stat-label { font-size: .78rem; }
 .bal-text { color: var(--balance); }
 .atm-chip { display: inline-block; background: var(--atm); color: var(--ink); font-weight: 700; padding: 0 .5rem; border-radius: 3px; }
 
 .stage { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1rem; margin-top: 1rem; align-items: start; }
 .hero { padding: .5rem; }
 .readout { display: grid; gap: 1rem; }
-.side-card { --card-padding: .8rem 1rem; --card-title-size: .95rem; }
+.side-card { --card-padding: .5rem .7rem; --card-title-size: .85rem; }
 .side-card .card-title { margin: 0; }
 .side-card .card-title small { margin-left: .5rem; font-weight: 400; color: var(--muted); font-size: .78rem; }
 
@@ -113,8 +113,10 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 
 .custom-atm {
   display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .35rem .6rem;
-  margin-top: .2rem;
+  margin-top: .1rem; font-size: .8rem;
 }
+.custom-atm .btn { min-height: 1.7rem; padding: .1rem .7rem; font-size: .8rem; }
+.custom-atm .input { min-height: 1.9rem; }
 .custom-atm label { font-family: var(--text); font-size: .85rem; color: var(--muted); }
 .custom-atm output { text-align: right; font-weight: 600; }
 .custom-atm input { grid-column: 1 / -1; width: 100%; }
@@ -124,17 +126,20 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 
 /* ---- 上下 5 檔梯表（2026-12-28 版式）：價格藍、波動橘、買量淡粉、賣量淡綠 ---- */
 .ladder-wrap { overflow-x: auto; }
-.ladder { width: 100%; min-width: 44rem; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--rule); font-size: .82rem; }
+.ladder { width: 100%; min-width: 42rem; table-layout: fixed; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--rule); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.ladder col.c-qty { width: 8.5%; } .ladder col.c-px { width: 7.5%; } .ladder col.c-vol { width: 9%; }
+.ladder col.c-strike { width: 13%; } .ladder col.c-gap { width: 7%; }
 .ladder caption { text-align: left; font-family: var(--text); font-size: .78rem; color: var(--muted); padding: .35rem 0; caption-side: top; }
 .ladder thead th { font-family: var(--text); font-size: .75rem; font-weight: 400; color: var(--muted); border: 0; border-bottom: 1px solid var(--rule); padding: .25rem .3rem; text-align: center; white-space: nowrap; }
-.ladder td, .ladder th { border: 0; padding: .18rem .3rem; white-space: nowrap; }
+.ladder td, .ladder th { border: 0; padding: .14rem .25rem; white-space: nowrap; overflow: hidden; }
 .ladder tbody tr + tr td, .ladder tbody tr + tr th { border-top: 1px solid #eef0f3; }
 .ladder tr.atm td, .ladder tr.atm th { background: rgba(122, 90, 248, .10); font-weight: 700; }
 .ladder tr.marked:not(.atm) td, .ladder tr.marked:not(.atm) th { background: rgba(232, 161, 58, .10); }
 .ladder .strike { text-align: center; font-size: .95rem; font-weight: 700; }
 .ladder .strike small { display: block; font-size: .68rem; font-weight: 400; color: var(--muted); font-family: var(--text); }
-.ladder .price { background: rgba(70, 130, 220, .12); color: #2f5fb3; font-weight: 600; text-align: center; }
-.ladder .qty, .ladder .vol { width: 4.6rem; }
+/* shortcut: 不可用 .price，會撞 Master UI Price 元件大字（2026-12-28 根因） */
+.ladder .lpx { background: rgba(70, 130, 220, .12); color: #2f5fb3; font-weight: 600; text-align: center; font-size: .8rem; }
+
 .ladder .qbar, .ladder .vbar { position: relative; display: block; height: 1rem; background: rgba(127, 127, 127, .12); border-radius: 2px; }
 .ladder .qbar i, .ladder .vbar i { position: absolute; top: 0; height: 100%; border-radius: 2px; }
 .ladder .qbar.buy i { right: 0; background: #f2b8c1; }
@@ -157,6 +162,19 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .ladder tfoot .sum.p { text-align: left; color: var(--put); }
 .ladder-foot { font-family: var(--text); font-size: .8rem; color: var(--muted); margin: .35rem 0 0; }
 @media (prefers-reduced-motion: no-preference) { .ladder .qbar i, .ladder .vbar i { transition: width .35s ease-out; } }
+
+/* ---- 雙契約明細圖表：中央零軸分歧長條，週三/週五同指標對比 ---- */
+.dual-chart { display: grid; gap: .45rem; padding: .4rem 0; font-size: .78rem; }
+.dual-row { display: grid; grid-template-columns: 5.2rem 1fr; gap: .5rem; align-items: center; }
+.dual-row .dual-name { font-family: var(--text); color: var(--muted); text-align: right; }
+.dual-bars { display: grid; gap: 2px; }
+.dual-bar { position: relative; height: .95rem; background: linear-gradient(to right, transparent calc(50% - .5px), var(--rule) calc(50% - .5px), var(--rule) calc(50% + .5px), transparent calc(50% + .5px)); }
+.dual-bar i { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; }
+.dual-bar i.wed { background: #2f5fb3; } .dual-bar i.fri { background: #e0a100; }
+.dual-bar b { position: absolute; top: 0; line-height: .95rem; font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.dual-legend { display: flex; gap: 1rem; color: var(--muted); font-family: var(--text); }
+.dual-legend i { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; margin-right: .3rem; }
+.dual-legend .wed { background: #2f5fb3; } .dual-legend .fri { background: #e0a100; }
 
 /* ---- 一般表格 ---- */
 .scroll { overflow-x: auto; }
@@ -209,11 +227,11 @@ tr.atm th { background: var(--atm); }
   .stage { grid-template-columns: minmax(0, 1fr); }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   main { padding: 0 .75rem 2rem; }
-  .ticker { margin: 0 -.75rem; padding: .5rem .75rem; row-gap: .4rem; }
+  .ticker { margin: 0 -.75rem; padding: .5rem .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: .4rem; }
   .ticker .stat { padding: 0 .7rem; }
   .ladder .adv { width: auto; font-size: .8rem; }
   .ladder .strike { width: 5.5rem; }
-  .ticker .stat-value { font-size: 1.1rem; }
+  .ticker .stat-value { font-size: 1rem; }
 }
 
 /* ---- 側欄右下卡片：明細 / 兩組區塊 / 期貨 / 權值股 一次一組 ---- */
@@ -284,7 +302,7 @@ tr.atm th { background: var(--atm); }
   .fit .table { --table-padding-y: .15rem; }
   .fit-dash { gap: .5rem; }
   .ticker { padding-block: .35rem; }
-  .kpi { --card-padding: .45rem .8rem; --stat-size: 1.35rem; }
+  .kpi { --card-padding: .35rem .6rem; --stat-size: 1.15rem; }
   .ladder td, .ladder th { padding-block: .1rem; }
   .ladder .strike small { display: inline; margin-left: .3rem; }
   .fit h2 { margin-bottom: .2rem; }

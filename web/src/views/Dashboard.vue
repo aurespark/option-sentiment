@@ -46,6 +46,19 @@ const legRows = computed(() => ['wed', 'fri'].map((leg) => {
     pcr: l.pcr?.enabled ? l.pcr.volume?.ratio : null }
 }))
 const bal = computed(() => judge.value?.balance)
+// 雙契約圖表：同指標週三/週五中央零軸分歧長條（C-P/Skew/價平C-P 同為點數各自縮放，PCR 比值另列）
+const dualMetrics = computed(() => [
+  ['C-P 波動', legRows.value.map((r) => r.cp)],
+  ['Skew', legRows.value.map((r) => r.skew)],
+  ['價平 C-P', legRows.value.map((r) => r.spread)],
+  ['PCR 量', legRows.value.map((r) => (r.pcr == null ? null : r.pcr - 1))],
+].map(([name, vals]) => {
+  const max = Math.max(1e-9, ...vals.map((v) => Math.abs(v ?? 0)))
+  return { name, bars: vals.map((v, i) => ({ leg: legRows.value[i].leg, v,
+    style: v == null ? { display: 'none' } : v >= 0
+      ? { left: '50%', width: `${(v / max) * 48}%` } : { right: '50%', width: `${(-v / max) * 48}%` },
+    labelStyle: v == null || v >= 0 ? { left: '51%' } : { right: '51%' } })) }
+}))
 // 右下只留兩分頁（2026-12-28 定案）：雙契約+明細合併、權值股小圓餅；期貨/權值股完整版在獨立頁
 const PANELS = { contracts: '雙契約明細', weighted: '權值股' }
 const panel = ref('contracts')
@@ -133,24 +146,20 @@ const panel = ref('contracts')
 
           <div class="side-scroll">
             <template v-if="panel === 'contracts'">
-            <table class="table table-compact">
-              <thead><tr class="table-row"><th class="table-heading" scope="col">契約</th>
-                <th class="table-heading table-numeric" scope="col">判斷價平</th>
-                <th class="table-heading table-numeric" scope="col">C-P</th>
-                <th class="table-heading table-numeric" scope="col">Skew</th>
-                <th class="table-heading table-numeric" scope="col">平衡價</th>
-                <th class="table-heading table-numeric" scope="col">PCR量</th></tr></thead>
-              <tbody>
-                <tr class="table-row" v-for="r in legRows" :key="r.leg">
-                  <th class="table-cell table-primary" scope="row">{{ r.name }}<small> 到期 {{ r.expiry }}</small></th>
-                  <td class="table-cell table-numeric">{{ fmt(r.judge) }}</td>
-                  <td class="table-cell table-numeric" :class="signed(r.cp).cls">{{ signed(r.cp).text }}</td>
-                  <td class="table-cell table-numeric" :class="signed(r.skew).cls">{{ signed(r.skew).text }}</td>
-                  <td class="table-cell table-numeric">{{ fmt(r.bal) }}</td>
-                  <td class="table-cell table-numeric">{{ r.pcr == null ? '--' : fmt(r.pcr, 3) }}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div class="dual-chart" role="img" aria-label="雙契約 C-P 波動、Skew、價平 C-P、PCR 對比圖">
+              <p class="dual-legend"><span><i class="wed"></i>{{ legRows[0].name }} 到期 {{ legRows[0].expiry }}・價平 {{ fmt(legRows[0].judge) }}・平衡 {{ fmt(legRows[0].bal) }}</span>
+                <span><i class="fri"></i>{{ legRows[1].name }} 到期 {{ legRows[1].expiry }}・價平 {{ fmt(legRows[1].judge) }}・平衡 {{ fmt(legRows[1].bal) }}</span></p>
+              <div class="dual-row" v-for="m in dualMetrics" :key="m.name">
+                <span class="dual-name">{{ m.name }}</span>
+                <div class="dual-bars">
+                  <div class="dual-bar" v-for="b in m.bars" :key="b.leg">
+                    <i :class="b.leg" :style="b.style"></i>
+                    <b :style="b.labelStyle">{{ m.name === 'PCR 量' ? (b.v == null ? '--' : fmt(b.v + 1, 3)) : signed(b.v).text }}</b>
+                  </div>
+                </div>
+              </div>
+              <p class="more-note">長條以中央零軸分歧，負值往左；PCR 以 1 為零軸（大於 1 往右）。</p>
+            </div>
             <dl class="data-list">
               <div class="data-list-item"><dt class="data-list-term">C、P 差距最小</dt><dd class="data-list-value">{{ bal ? `${fmt(bal.closest_strike)}（差 ${signed(bal.closest_diff).text}）` : '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">平衡價計入檔數</dt><dd class="data-list-value">{{ bal?.n ?? '--' }}</dd></div>

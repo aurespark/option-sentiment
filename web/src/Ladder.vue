@@ -24,6 +24,7 @@ const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
 <template>
   <div v-if="strikes.length" class="ladder-wrap">
   <table class="ladder">
+    <colgroup><col class="c-qty"><col class="c-px"><col class="c-px"><col class="c-qty"><col class="c-vol"><col class="c-strike"><col class="c-vol"><col class="c-qty"><col class="c-px"><col class="c-px"><col class="c-qty"><col class="c-gap"></colgroup>
     <caption>{{ title ? `${title}｜` : '' }}價平上下 {{ (strikes.length - 1) / 2 }} 檔｜{{ split ? '買量=外盤增量、賣量=內盤增量（1 分鐘）' : '內外盤無值，買量欄為總量增量（方向未分）、賣量 --' }}</caption>
     <thead>
       <tr><th colspan="5" scope="colgroup">CALL</th><th scope="col">履約價</th><th colspan="5" scope="colgroup">PUT</th><th scope="col">C−P</th></tr>
@@ -40,8 +41,8 @@ const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
         <td class="qty" :class="{ hot: d.hot_call, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
           <span v-if="buyQty(d, 'call') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'call'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'call'), 0) }}</b></span>
           <span v-else class="none">--</span></td>
-        <td class="price">{{ fmt(d.call_bid) }}</td>
-        <td class="price">{{ fmt(d.call_ask) }}</td>
+        <td class="lpx">{{ fmt(d.call_bid) }}</td>
+        <td class="lpx">{{ fmt(d.call_ask) }}</td>
         <td class="qty">
           <span v-if="d.call_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.call_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.call_sell_vol, 0) }}</b></span>
           <span v-else class="none">--</span></td>
@@ -58,8 +59,8 @@ const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
         <td class="qty" :class="{ hot: d.hot_put, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
           <span v-if="buyQty(d, 'put') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'put'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'put'), 0) }}</b></span>
           <span v-else class="none">--</span></td>
-        <td class="price">{{ fmt(d.put_bid) }}</td>
-        <td class="price">{{ fmt(d.put_ask) }}</td>
+        <td class="lpx">{{ fmt(d.put_bid) }}</td>
+        <td class="lpx">{{ fmt(d.put_ask) }}</td>
         <td class="qty">
           <span v-if="d.put_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.put_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.put_sell_vol, 0) }}</b></span>
           <span v-else class="none">--</span></td>
