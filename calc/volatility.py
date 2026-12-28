@@ -21,7 +21,7 @@ class VolResult:
     adv_diff: float = 0.0
     valid_call: int = 0
     valid_put: int = 0
-    # 每一檔明細：{offset（相對價平第幾檔）, strike, call_vol, put_vol（無效為 None）, call_adv, put_adv}
+    # 每一檔明細：{offset, strike, call_vol, put_vol（無效為 None）, call_adv, put_adv, call_bid/ask, put_bid/ask}
     strikes: list = field(default_factory=list)
     balance: dict | None = None  # 見 balance()，由 engine 填
     skew: float | None = None  # 見 skew()，由 engine 填（只算判斷價平）
@@ -52,7 +52,8 @@ def calc_block(block, rows, snap=None):
     for i, row in enumerate(rows):
         k, cb, ca, pb, pa = (parse_number(x) for x in row)
         old = snap[i]
-        d = {"offset": i - atm_i, "strike": k, "call_vol": None, "put_vol": None, "call_adv": 0.0, "put_adv": 0.0}
+        d = {"offset": i - atm_i, "strike": k, "call_vol": None, "put_vol": None, "call_adv": 0.0, "put_adv": 0.0,
+             "call_bid": cb, "call_ask": ca, "put_bid": pb, "put_ask": pa}
         if cb is not None and ca is not None:
             if k is not None:
                 v = d["call_vol"] = call_vol(center, k, (cb + ca) * 0.5)

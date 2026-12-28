@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Chart from '../Chart.vue'
+import Ladder from '../Ladder.vue'
 import { fmt } from '../format.js'
 
 // 履約價缺口監控（2026-12-28 均定案先做繪圖）：梯表 + 指數/各檔 K 線 + 壓力支撐。
@@ -28,7 +29,8 @@ watch(leg, load)
 const timer = setInterval(load, 10000)
 onBeforeUnmount(() => clearInterval(timer))
 
-const rows = computed(() => [...(gap.value?.rows ?? [])].sort((a, b) => b.strike - a.strike))
+const rows = computed(() => [...(gap.value?.rows ?? [])].sort((a, b) => b.strike - a.strike)
+  .map((r) => ({ ...r, hot_call: hot(r, 'C'), hot_put: hot(r, 'P') })))
 const maxDelta = computed(() => Math.max(1, ...rows.value.flatMap((r) => [r.call_vol_delta ?? 0, r.put_vol_delta ?? 0])))
 const barW = (v) => (v == null ? 0 : Math.min(100, (v / maxDelta.value) * 100))
 // 異常框：量增量占全表最高 >= 80% 或 |IV 殘差| >= 0.02（暫定門檻，驗證後定）
@@ -82,39 +84,16 @@ const pickedOption = computed(() => {
 <template>
   <div class="fit fit-gap">
     <section class="area-ladder" aria-labelledby="h-gap">
-      <h2 id="h-gap">{{ legLabel(leg) }} 履約價梯表<small>買/賣價・1 分鐘量增量・點格看 K 線</small></h2>
+      <h2 id="h-gap">{{ legLabel(leg) }} 履約價梯表<small>價量＋波動・點格看 K 線</small></h2>
       <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇契約">
         <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
           <input v-model="leg" class="segmented-input" type="radio" name="gap-leg" :value="l" />{{ legLabel(l) }}</label>
       </div>
       <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
       <div v-if="rows.length" class="fill-scroll">
-        <table class="table table-compact gap-table">
-          <thead><tr class="table-row">
-            <th class="table-heading" scope="col">Call 買/賣・量增量</th>
-            <th class="table-heading table-numeric" scope="col">履約價</th>
-            <th class="table-heading" scope="col">Put 買/賣・量增量</th></tr></thead>
-          <tbody>
-            <tr v-for="r in rows" :key="r.strike" class="table-row" :class="{ 'gap-atm': r.offset === 0 }">
-              <td class="table-cell gap-cell" :class="{ 'gap-hot': hot(r, 'C') }" @click="picked = { strike: r.strike, side: 'C' }">
-                {{ fmt(r.call_bid) }} / {{ fmt(r.call_ask) }}
-                <span class="gap-net">淨買 --</span>
-                <span class="gap-bar"><i :style="{ width: barW(r.call_vol_delta) + '%', background: '#c8102e' }"></i>
-                  <b>{{ r.call_vol_delta == null ? '--' : fmt(r.call_vol_delta, 0) + ' 口' }}</b></span>
-              </td>
-              <td class="table-cell table-numeric">{{ fmt(r.strike, 0) }}<span v-if="r.offset === 0"> ◀價平</span>
-                <small v-if="r.call_iv_resid != null || r.put_iv_resid != null" class="gap-resid">
-                  IV殘差 C {{ fmt(r.call_iv_resid, 3) }} / P {{ fmt(r.put_iv_resid, 3) }}</small></td>
-              <td class="table-cell gap-cell" :class="{ 'gap-hot': hot(r, 'P') }" @click="picked = { strike: r.strike, side: 'P' }">
-                {{ fmt(r.put_bid) }} / {{ fmt(r.put_ask) }}
-                <span class="gap-net">淨買 --</span>
-                <span class="gap-bar"><i :style="{ width: barW(r.put_vol_delta) + '%', background: '#0e7c4a' }"></i>
-                  <b>{{ r.put_vol_delta == null ? '--' : fmt(r.put_vol_delta, 0) + ' 口' }}</b></span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="empty">量條 = 最近 1 分鐘總量增量（方向未分）；淨主動買待內外盤存表。紅框 = 異常量/IV 殘差（暫定門檻，未驗證）。</p>
+        <Ladder :rows="rows" :balance="gap?.balance" :title="legLabel(leg)" clickable
+                @pick="picked = $event" />
+        <p class="empty">量條 = 最近 1 分鐘總量增量（方向未分）；買/賣拆分待欄位驗證。紅框 = 異常量/IV 殘差（暫定門檻，未驗證）。點 Call/Put 格看該檔 K 線。</p>
       </div>
       <p v-else class="empty">還沒有 option_quote 資料，梯表算不出來。</p>
     </section>

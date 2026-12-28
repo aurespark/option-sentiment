@@ -78,6 +78,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert pcr["enabled"] is True and len(pcr["rows"]) == 3 and pcr["rows"][0][1] is None, pcr
     gp = c.get("/api/volatility/gap", params={"contract": "週三"}).json()
     assert len(gp["rows"]) == 11 and gp["rows"][5]["strike"] == 38900 and gp["rows"][5]["call_net"] is None, gp
+    assert gp["rows"][5]["call_vol"] is not None and gp["rows"][5]["cp_diff"] is not None, gp["rows"][5]
+    assert gp["rows"][5]["call_buy_vol"] is None and gp["balance"]["closest_strike"] is not None, gp
     assert gp["index_candles"] and gp["strike_candles"]["38900C"] and gp["balance_price"] is not None, gp
     rs = c.get("/api/research/status", params=day).json()
     assert rs["research_rows"] == 60 and rs["option_quote_rows"] == 30 * 22 and rs["skew_rows"] == 60, rs

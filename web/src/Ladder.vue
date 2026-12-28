@@ -2,70 +2,76 @@
 import { computed } from 'vue'
 import { diff, fmt, signed } from './format.js'
 
-// T 字蝴蝶圖：履約價在中軸，Call 波動往左、Put 波動往右。長條從 0 起算（不放大差異），數字一定顯示。
-// 平衡（力道相等）兩種並排：「中位」= 中位數平衡價最近的履約價，另在兩檔之間畫出平衡價位置；「最小差」= C、P 波動最接近的一檔。
-const props = defineProps({ block: Object, title: String })
-const strikes = computed(() => props.block?.strikes ?? [])
-const bal = computed(() => props.block?.balance)
-const max = computed(() => Math.max(1, ...strikes.value.flatMap((d) => [d.call_vol ?? 0, d.put_vol ?? 0])))
-const pct = (v) => (v == null ? 0 : (v / max.value) * 100)
-const label = (o) => (o === 0 ? '價平' : o > 0 ? `+${o}` : `${o}`)
-// 平衡價標記列插在第一個「履約價 > 平衡價」的檔位之前
-const rows = computed(() => {
-  const out = strikes.value.map((d) => ({ ...d, kind: 'strike' }))
-  if (bal.value && out.length) {
-    const i = out.findIndex((d) => d.strike > bal.value.price)
-    if (i !== 0) out.splice(i < 0 ? out.length : i, 0, { kind: 'marker', offset: 'm' })
-  }
-  return out
-})
+// 上下 5 檔梯表（2026-12-28 均定案版式）：Call 左 Put 右，買量淡粉條、價格藍底藍字、
+// 賣量淡綠條、波動橘柱靠履約價（負波動淡藍），標記價平/中位/最小差。
+// 買/賣量拆分待 BidSize/AskSize 或內外盤欄位驗證：現在買量欄先放 1 分鐘總量增量
+// （方向未分，caption 明標），賣量欄 --；欄位 call_buy_vol 等有值時自動改顯示拆分。
+const props = defineProps({ block: Object, title: String, rows: Array, balance: Object, clickable: Boolean })
+const emit = defineEmits(['pick'])
+const strikes = computed(() => [...(props.rows ?? props.block?.strikes ?? [])].sort((a, b) => b.strike - a.strike))
+const bal = computed(() => props.balance ?? props.block?.balance)
+const maxVol = computed(() => Math.max(1, ...strikes.value.flatMap((d) => [Math.abs(d.call_vol ?? 0), Math.abs(d.put_vol ?? 0)])))
+const maxQty = computed(() => Math.max(1, ...strikes.value.flatMap((d) =>
+  [d.call_buy_vol, d.call_sell_vol, d.put_buy_vol, d.put_sell_vol, d.call_vol_delta, d.put_vol_delta].map((v) => v ?? 0))))
+const pct = (v, max) => (v == null ? 0 : Math.min(100, (Math.abs(v) / max) * 100))
+// 買量欄顯示值：拆分優先，否則總量增量代理
+const buyQty = (d, side) => d[`${side}_buy_vol`] ?? d[`${side}_vol_delta`]
+const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
 </script>
 
 <template>
-  <table v-if="strikes.length" class="ladder">
-    <caption>{{ title ? `${title}｜` : '' }}判斷價平上下 {{ (strikes.length - 1) / 2 }} 檔｜Call 往左、Put 往右，長條為各檔波動</caption>
+  <div v-if="strikes.length" class="ladder-wrap">
+  <table class="ladder">
+    <caption>{{ title ? `${title}｜` : '' }}價平上下 {{ (strikes.length - 1) / 2 }} 檔｜買量欄目前為 1 分鐘總量增量（方向未分），買/賣拆分待欄位驗證</caption>
     <thead>
+      <tr><th colspan="5" scope="colgroup">CALL</th><th scope="col">履約價</th><th colspan="5" scope="colgroup">PUT</th><th scope="col">C−P</th></tr>
       <tr>
-        <th scope="col">Call 進退</th><th scope="col" class="c">Call 波動</th><th scope="col">履約價</th>
-        <th scope="col" class="p">Put 波動</th><th scope="col">Put 進退</th><th scope="col">C−P 差</th>
+        <th scope="col">買量</th><th scope="col">買價</th><th scope="col">賣價</th><th scope="col">賣量</th><th scope="col">波動</th>
+        <th scope="col"></th>
+        <th scope="col">波動</th><th scope="col">買量</th><th scope="col">買價</th><th scope="col">賣價</th><th scope="col">賣量</th>
+        <th scope="col">波動差</th>
       </tr>
     </thead>
     <tbody>
-      <template v-for="d in rows" :key="d.offset">
-        <tr v-if="d.kind === 'marker'" class="balance-line">
-          <td colspan="6"><span><em>中位數平衡價 {{ fmt(bal.price) }}</em></span></td>
-        </tr>
-        <tr v-else :class="{ atm: d.offset === 0, mid: bal && d.strike === bal.strike, min: bal && d.strike === bal.closest_strike }">
-          <td :class="['adv', signed(d.call_adv).cls]">{{ signed(d.call_adv).text }}</td>
-          <td class="bar c">
-            <span class="fill" :style="{ width: pct(d.call_vol) + '%' }" aria-hidden="true"></span>
-            <span class="val">{{ fmt(d.call_vol) }}</span>
-          </td>
-          <th scope="row" class="strike">
-            {{ fmt(d.strike) }}
-            <small>{{ label(d.offset) }}</small>
-            <span v-if="bal && d.strike === bal.strike" class="tag mid">中位</span>
-            <span v-if="bal && d.strike === bal.closest_strike" class="tag min">最小差</span>
-          </th>
-          <td class="bar p">
-            <span class="fill" :style="{ width: pct(d.put_vol) + '%' }" aria-hidden="true"></span>
-            <span class="val">{{ fmt(d.put_vol) }}</span>
-          </td>
-          <td :class="['adv', signed(d.put_adv).cls]">{{ signed(d.put_adv).text }}</td>
-          <td class="gap">{{ signed(diff(d.call_vol, d.put_vol)).text }}</td>
-        </tr>
-      </template>
-    </tbody>
-    <tfoot>
-      <tr>
-        <td :class="['adv', signed(block.call_adv).cls]">{{ signed(block.call_adv).text }}</td>
-        <td class="sum c">{{ fmt(block.call_vol) }}</td>
-        <th scope="row" class="strike">合計</th>
-        <td class="sum p">{{ fmt(block.put_vol) }}</td>
-        <td :class="['adv', signed(block.put_adv).cls]">{{ signed(block.put_adv).text }}</td>
-        <td class="gap">{{ signed(block.cp_vol).text }}</td>
+      <tr v-for="d in strikes" :key="d.strike"
+          :class="{ atm: d.offset === 0, marked: bal && (d.strike === bal.strike || d.strike === bal.closest_strike) }">
+        <td class="qty" :class="{ hot: d.hot_call, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
+          <span v-if="buyQty(d, 'call') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'call'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'call'), 0) }}</b></span>
+          <span v-else class="none">--</span></td>
+        <td class="price">{{ fmt(d.call_bid) }}</td>
+        <td class="price">{{ fmt(d.call_ask) }}</td>
+        <td class="qty">
+          <span v-if="d.call_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.call_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.call_sell_vol, 0) }}</b></span>
+          <span v-else class="none">--</span></td>
+        <td class="vol c" :class="{ hot: d.hot_call, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
+          <span class="vbar"><i :class="{ neg: (d.call_vol ?? 0) < 0 }" :style="{ width: pct(d.call_vol, maxVol) + '%' }"></i><b>{{ fmt(d.call_vol) }}</b></span></td>
+        <th scope="row" class="strike">{{ fmt(d.strike, 0) }}
+          <span v-if="d.offset === 0" class="tag atm-tag">價平</span>
+          <span v-if="bal && d.strike === bal.strike" class="tag mid">中位</span>
+          <span v-if="bal && d.strike === bal.closest_strike" class="tag min">最小差</span>
+          <small v-if="d.call_iv_resid != null || d.put_iv_resid != null">IV殘差 C {{ fmt(d.call_iv_resid, 3) }} / P {{ fmt(d.put_iv_resid, 3) }}</small>
+        </th>
+        <td class="vol p" :class="{ hot: d.hot_put, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
+          <span class="vbar"><i :class="{ neg: (d.put_vol ?? 0) < 0 }" :style="{ width: pct(d.put_vol, maxVol) + '%' }"></i><b>{{ fmt(d.put_vol) }}</b></span></td>
+        <td class="qty" :class="{ hot: d.hot_put, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
+          <span v-if="buyQty(d, 'put') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'put'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'put'), 0) }}</b></span>
+          <span v-else class="none">--</span></td>
+        <td class="price">{{ fmt(d.put_bid) }}</td>
+        <td class="price">{{ fmt(d.put_ask) }}</td>
+        <td class="qty">
+          <span v-if="d.put_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.put_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.put_sell_vol, 0) }}</b></span>
+          <span v-else class="none">--</span></td>
+        <td class="gap">{{ signed(cpDiff(d), 0).text }}</td>
       </tr>
+    </tbody>
+    <tfoot v-if="block">
+      <tr><td colspan="4"></td><td class="sum c">{{ fmt(block.call_vol) }}</td>
+        <th scope="row" class="strike">合計</th>
+        <td class="sum p">{{ fmt(block.put_vol) }}</td><td colspan="4"></td>
+        <td class="gap">{{ signed(block.cp_vol, 0).text }}</td></tr>
     </tfoot>
   </table>
+  <p v-if="bal" class="ladder-foot">平衡價 {{ fmt(bal.price) }}・中位 {{ fmt(bal.strike, 0) }}・最小差檔 {{ fmt(bal.closest_strike, 0) }}</p>
+  </div>
   <p v-else class="empty">目前沒有選擇權波動。記錄時段是日盤 08:45–13:45、夜盤 15:00–05:00；時段內仍是空的，請看右上角的連線狀態。</p>
 </template>

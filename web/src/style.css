@@ -106,45 +106,41 @@ main { box-sizing: border-box; width: 100%; padding: 0 1.25rem 3rem; max-width: 
 .custom-atm small { grid-column: 1 / -1; min-height: 1.2em; color: var(--put); font-family: var(--text); }
 .custom-atm small.err { color: var(--call); }
 
-/* ---- 蝴蝶圖（主角） ---- */
-.ladder { width: 100%; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--rule); }
-.ladder caption { text-align: left; font-family: var(--text); font-size: .8rem; color: var(--muted); padding: .35rem 0; caption-side: top; }
-.ladder thead th { font-family: var(--text); font-size: .78rem; font-weight: 400; color: var(--muted); background: none; border: 0; border-bottom: 1px solid var(--rule); padding: .35rem .5rem; }
-.ladder thead th.c { text-align: right; color: var(--call); font-weight: 700; }
-.ladder thead th.p { text-align: left; color: var(--put); font-weight: 700; }
-.ladder td, .ladder th { border: 0; padding: .28rem .5rem; }
-.ladder thead th, .ladder .strike, .ladder .adv, .ladder .gap { white-space: nowrap; }  /* 窄欄不折行，空間讓長條讓出 */
+/* ---- 上下 5 檔梯表（2026-12-28 版式）：價格藍、波動橘、買量淡粉、賣量淡綠 ---- */
+.ladder-wrap { overflow-x: auto; }
+.ladder { width: 100%; min-width: 44rem; border-collapse: collapse; background: var(--sheet); border: 1px solid var(--rule); font-size: .82rem; }
+.ladder caption { text-align: left; font-family: var(--text); font-size: .78rem; color: var(--muted); padding: .35rem 0; caption-side: top; }
+.ladder thead th { font-family: var(--text); font-size: .75rem; font-weight: 400; color: var(--muted); border: 0; border-bottom: 1px solid var(--rule); padding: .25rem .3rem; text-align: center; white-space: nowrap; }
+.ladder td, .ladder th { border: 0; padding: .18rem .3rem; white-space: nowrap; }
 .ladder tbody tr + tr td, .ladder tbody tr + tr th { border-top: 1px solid #eef0f3; }
-.ladder .adv { width: 6.5rem; font-size: .9rem; }
-.ladder tr > .adv:last-child { text-align: left; }
-.ladder .bar { position: relative; width: 38%; }
-.ladder .fill { position: absolute; top: 3px; bottom: 3px; }
-.ladder .bar.c .fill { right: 0; background: var(--call-soft); border-right: 3px solid var(--call); }
-.ladder .bar.p .fill { left: 0; background: var(--put-soft); border-left: 3px solid var(--put); }
-.ladder .bar .val { position: relative; display: block; font-weight: 600; }
-.ladder .bar.c .val { text-align: right; padding-right: .5rem; }
-.ladder .bar.p .val { text-align: left; padding-left: .5rem; }
-.ladder .strike { width: 7.5rem; text-align: center; font-size: 1.05rem; font-weight: 700; background: var(--ink); color: #fff; }
-.ladder .strike small { display: block; font-size: .7rem; font-weight: 400; color: #aeb7c6; font-family: var(--text); }
-.ladder tr.atm .strike { background: var(--atm); color: var(--ink); }
-.ladder tr.atm .strike small { color: var(--ink); }
-.ladder tr.atm td { background: var(--atm-soft); }
+.ladder tr.atm td, .ladder tr.atm th { background: rgba(122, 90, 248, .10); font-weight: 700; }
+.ladder tr.marked:not(.atm) td, .ladder tr.marked:not(.atm) th { background: rgba(232, 161, 58, .10); }
+.ladder .strike { text-align: center; font-size: .95rem; font-weight: 700; }
+.ladder .strike small { display: block; font-size: .68rem; font-weight: 400; color: var(--muted); font-family: var(--text); }
+.ladder .price { background: rgba(70, 130, 220, .12); color: #2f5fb3; font-weight: 600; text-align: center; }
+.ladder .qty, .ladder .vol { width: 4.6rem; }
+.ladder .qbar, .ladder .vbar { position: relative; display: block; height: 1rem; background: rgba(127, 127, 127, .12); border-radius: 2px; }
+.ladder .qbar i, .ladder .vbar i { position: absolute; top: 0; height: 100%; border-radius: 2px; }
+.ladder .qbar.buy i { right: 0; background: #f2b8c1; }
+.ladder .qbar.sell i { left: 0; background: #a9d8c2; }
+.ladder .vol.c .vbar i { right: 0; background: #f0a35e; }
+.ladder .vol.p .vbar i { left: 0; background: #f0a35e; }
+.ladder .vbar i.neg { background: #9fc7e8; }
+.ladder .qbar b, .ladder .vbar b { position: absolute; top: 0; font-size: .72rem; line-height: 1rem; font-weight: 600; }
+.ladder .qbar.buy b, .ladder .vol.c .vbar b { right: .25rem; }
+.ladder .qbar.sell b, .ladder .vol.p .vbar b { left: .25rem; }
+.ladder .none { color: var(--muted); display: block; text-align: center; }
+.ladder .gap { color: var(--muted); text-align: right; }
+.ladder .click { cursor: pointer; }
+.ladder .hot { outline: 2px solid #c8102e; outline-offset: -2px; }
+.ladder .tag { display: inline-block; margin-left: .25rem; padding: 0 .35rem; border-radius: 8px; font-size: .68rem; font-family: var(--text); font-weight: 700; line-height: 1.5; color: #333; vertical-align: middle; }
+.ladder .tag.atm-tag { background: #b7a6f5; }
+.ladder .tag.mid, .ladder .tag.min { background: #f2cf9a; }
 .ladder tfoot td, .ladder tfoot th { border-top: 2px solid var(--ink); font-weight: 700; }
 .ladder tfoot .sum.c { text-align: right; color: var(--call); }
 .ladder tfoot .sum.p { text-align: left; color: var(--put); }
-.ladder .gap { width: 5rem; color: var(--muted); font-size: .85rem; }
-.ladder tr.min .gap { color: var(--closest); font-weight: 700; }
-.ladder .tag { display: inline-block; margin: .1rem .1rem 0; padding: 0 .3rem; border-radius: 2px; font-size: .68rem; font-family: var(--text); font-weight: 700; line-height: 1.5; }
-.ladder .tag.mid { background: var(--balance); color: #fff; }
-.ladder .tag.min { background: var(--closest); color: #fff; }
-.ladder tr.balance-line td { padding: 0; height: 0; border: 0; position: relative; }
-.ladder tr.balance-line span { position: absolute; left: 0; right: 0; top: -1px; border-top: 2px solid var(--balance); text-align: left; padding-left: .4rem; z-index: 1; }
-.ladder tr.balance-line em {
-  position: relative; top: -.75rem; padding: 0 .45rem; font-style: normal; font-size: .72rem; font-weight: 700;
-  background: var(--balance); color: #fff; border-radius: 2px; font-family: var(--text);
-}
-
-@media (prefers-reduced-motion: no-preference) { .ladder .fill { transition: width .35s ease-out; } }
+.ladder-foot { font-family: var(--text); font-size: .8rem; color: var(--muted); margin: .35rem 0 0; }
+@media (prefers-reduced-motion: no-preference) { .ladder .qbar i, .ladder .vbar i { transition: width .35s ease-out; } }
 
 /* ---- 一般表格 ---- */
 .scroll { overflow-x: auto; }
@@ -287,12 +283,3 @@ tr.atm th { background: var(--atm); }
   .fit-strikes { grid-template-columns: minmax(29rem, 1fr) minmax(0, 1fr); }
 }
 
-/* 缺口監控梯表 */
-.gap-cell { cursor: pointer; }
-.gap-atm { font-weight: 700; }
-.gap-hot { outline: 2px solid #c8102e; outline-offset: -2px; }
-.gap-net { color: var(--muted, #667); margin-left: .5rem; font-size: .85em; }
-.gap-bar { position: relative; display: block; height: 1rem; margin-top: .2rem; background: rgba(127,127,127,.15); border-radius: 3px; }
-.gap-bar i { position: absolute; left: 0; top: 0; height: 100%; border-radius: 3px; opacity: .85; }
-.gap-bar b { position: absolute; right: .3rem; top: 0; font-size: .8em; line-height: 1rem; }
-.gap-resid { display: block; font-weight: 400; font-size: .8em; color: var(--muted, #667); }

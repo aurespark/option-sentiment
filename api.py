@@ -32,7 +32,7 @@ from calc.common import parse_number
 from calc.contract import LEGS, resolve_contracts
 from calc.gap import butterfly, candles, iv_residual, mid, sr_strength
 from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
-from calc.volatility import VolResult, balance
+from calc.volatility import VolResult, balance, call_vol as strike_call_vol, put_vol as strike_put_vol
 from collector import merge
 from engine import FUT_ROOTS, SPOT
 from store import TS
@@ -364,7 +364,7 @@ def create_app(cfg, src):
         latest = query("SELECT MAX(ts) FROM option_quote WHERE contract=?", (contract,))[0][0]
         if not latest:
             return {"time": None, "contract": contract, "rows": [], "index_candles": [],
-                    "strike_candles": {}, "balance_price": None}
+                    "strike_candles": {}, "balance_price": None, "balance": None}
         minute = latest[:16]
         fut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (minute,))[0][0]
         if fut is None:
@@ -389,8 +389,16 @@ def create_app(cfg, src):
                          "call_vol_delta": cv - pcv if cv is not None and pcv is not None else None,
                          "put_vol_delta": pv - ppv if pv is not None and ppv is not None else None,
                          "call_net": None, "put_net": None,  # 待 InSize/OutSize 存表
+                         "call_buy_vol": None, "call_sell_vol": None,  # 買/賣量拆分待欄位驗證
+                         "put_buy_vol": None, "put_sell_vol": None,
                          "call_iv": implied_vol(mid(cb, ca), fut, strike, t, True),
                          "put_iv": implied_vol(mid(pb, pa), fut, strike, t, False)})
+        atm_strike = next((r["strike"] for r in rows if r["offset"] == 0), None)
+        for r in rows:  # 波動=時間價值點數，同 calc.volatility 定義，梯表橘柱與 C−P 差用
+            cm, pm = mid(r["call_bid"], r["call_ask"]), mid(r["put_bid"], r["put_ask"])
+            r["call_vol"] = strike_call_vol(atm_strike, r["strike"], cm) if atm_strike is not None and cm is not None else None
+            r["put_vol"] = strike_put_vol(atm_strike, r["strike"], pm) if atm_strike is not None and pm is not None else None
+            r["cp_diff"] = r["call_vol"] - r["put_vol"] if r["call_vol"] is not None and r["put_vol"] is not None else None
         for key, vals in [("call_bfly", butterfly([mid(r["call_bid"], r["call_ask"]) for r in rows])),
                           ("put_bfly", butterfly([mid(r["put_bid"], r["put_ask"]) for r in rows])),
                           ("call_iv_resid", iv_residual([r["call_iv"] for r in rows])),
@@ -415,9 +423,12 @@ def create_app(cfg, src):
             strike_candles = {k: candles(v) for k, v in per.items()}
         bal = query("SELECT balance_price FROM research WHERE contract=? AND balance_price IS NOT NULL "
                     "ORDER BY ts DESC LIMIT 1", (contract,))
+        # 梯表標記沿用既有 balance()（中位/最小差），不重算一套
+        bal_obj = balance(VolResult("", atm_strike=atm_strike or 0, strikes=rows), cfg["options"]["step"]) if atm_strike else None
         return {"time": minute, "contract": contract, "futures": fut, "rows": rows,
                 "index_candles": index_candles, "strike_candles": strike_candles,
-                "balance_price": bal[0][0] if bal else None}
+                "balance": bal_obj,
+                "balance_price": (bal_obj or {}).get("price", bal[0][0] if bal else None)}
 
     @app.get("/api/volatility/spread")
     def get_spread(start: Start = None, end: End = None, contract: Contract = None):

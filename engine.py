@@ -186,6 +186,19 @@ class Engine:
                         for k in ks]
                 res[name], st["snaps"][name] = calc_block(name, rows, st["snaps"].get(name))
             judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
+            # 梯表量條：買/賣拆分待 BidSize/AskSize 或內外盤欄位驗證，先給 1 分鐘總量增量（方向未分）
+            hist = st.setdefault("vol_hist", [])
+            cur_vol = {(cp, k): parse_number(self.q.get(self.sym(leg, cp, k, "TotalVolume")))
+                       for k in st["blocks"][BLOCKS[0]] for cp in "CP"} if self.pcr_enabled else {}
+            hist.append((now, cur_vol))
+            while hist and (now - hist[0][0]).total_seconds() > 70:
+                hist.pop(0)
+            old_vol = next((v for t, v in hist if (now - t).total_seconds() >= 50), {})
+            for d in judge_r.strikes:
+                for cp, side in (("C", "call"), ("P", "put")):
+                    cur, old = cur_vol.get((cp, d["strike"])), old_vol.get((cp, d["strike"]))
+                    d[f"{side}_vol_delta"] = cur - old if cur is not None and old is not None else None
+                    d[f"{side}_buy_vol"] = d[f"{side}_sell_vol"] = None  # 欄位預留，待驗證後填
             judge_r.balance = balance(judge_r, o["step"])
             judge_r.skew = skew(judge_r)
             judge_r.spread_atm = spread_atm(judge_r)

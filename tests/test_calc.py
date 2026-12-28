@@ -104,7 +104,8 @@ assert (r4.call_adv, r4.put_adv, r4.adv_diff) == (2, -1, 3), r4
 assert snap4[2] == [5, 7, 55, 57]  # 無效值保留上一秒
 # 每檔明細：offset 以價平為 0，加總等於區塊值，無效檔為 None
 assert [d["offset"] for d in r4.strikes] == [-1, 0, 1]
-assert r4.strikes[2] == {"offset": 1, "strike": 200, "call_vol": None, "put_vol": 6, "call_adv": 0.0, "put_adv": 0}
+assert r4.strikes[2] == {"offset": 1, "strike": 200, "call_vol": None, "put_vol": 6, "call_adv": 0.0, "put_adv": 0,
+                         "call_bid": None, "call_ask": 7, "put_bid": 55, "put_ask": 57}
 assert sum(d["call_adv"] for d in r4.strikes) == r4.call_adv and sum(d["call_vol"] or 0 for d in r4.strikes) == r4.call_vol
 
 # 平衡價：22:16 實測數字（價平 38800），中位數 +10 → 38810 → 38800；最小差有 6 檔同為 10，取離價平近、再取低的 38750
