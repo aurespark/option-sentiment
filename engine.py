@@ -214,7 +214,7 @@ class Engine:
                 st["items"] |= {self.sym(leg, cp, k, f) for k in st["blocks"][BLOCKS[0]]
                                 for cp in "CP" for f in fields}
                 self._resubscribe()
-                self.store.log("options", "INFO",
+                self.store.log("options", "DEBUG",  # 價平跳動就洗版，Log 頁預設不顯示
                                f"掛載選擇權 {info['contract']} TX{info['code']}N{info['month']}："
                                f"{mode} {wtext} 目標價 {price:.2f}，判斷價平 {judge}，自定價平 {custom}", now)
             res = {}

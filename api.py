@@ -550,8 +550,10 @@ def create_app(cfg, src):
         return {"columns": cols, "rows": jsonable_encoder(out)}
 
     @app.get("/api/log")
-    def get_log(limit: int = Query(200, ge=1, le=5000)):
-        return query("SELECT ts, module, level, message FROM log ORDER BY rowid DESC LIMIT ?", (limit,))
+    def get_log(limit: int = Query(200, ge=1, le=5000), all: int = Query(0)):
+        # 預設只看連線/斷線/重連/警告/錯誤：掛載類 DEBUG 與舊版 INFO 掛載洗版不顯示
+        where = "" if all else "WHERE level != 'DEBUG' AND message NOT LIKE '掛載選擇權%' "
+        return query(f"SELECT ts, module, level, message FROM log {where}ORDER BY rowid DESC LIMIT ?", (limit,))
 
     @app.get("/api/config")
     def get_config():

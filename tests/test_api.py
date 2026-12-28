@@ -97,6 +97,14 @@ with tempfile.TemporaryDirectory() as tmp:
     m = c.get("/api/weighted/macd", params=day).json()
     assert len(m["rows"]) == 1 and m["columns"][-1] == "signal"
     assert c.get("/api/log", params={"limit": 5}).status_code == 200
+    # Log 預設過濾掛載洗版（DEBUG 與舊 INFO 掛載），all=1 才看全部；連線/錯誤保留
+    store.log("options", "DEBUG", "掛載選擇權 週三 TX5N12：測試")
+    store.log("options", "INFO", "掛載選擇權 週三 TX5N12：舊版測試")
+    store.log("dde", "INFO", "重新連線成功，重新訂閱")
+    msgs = [r[3] for r in c.get("/api/log", params={"limit": 50}).json()]
+    assert not any("掛載選擇權" in m for m in msgs) and "重新連線成功，重新訂閱" in msgs, msgs
+    msgs_all = [r[3] for r in c.get("/api/log", params={"limit": 50, "all": 1}).json()]
+    assert sum("掛載選擇權" in m for m in msgs_all) >= 2, msgs_all
     for params in ({"start": "2026-12-07T11:00:00", "end": "2026-12-07T10:00:00"},  # 顛倒
                    {"start": "2026-12-01T00:00:00", "end": "2026-12-07T10:00:00"},  # 超過 3 天
                    {"start": "not-a-date"}, {**day, "block": "x"}):
