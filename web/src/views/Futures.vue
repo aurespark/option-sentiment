@@ -12,8 +12,8 @@ const rows = computed(() => (props.snap?.buysell ?? []).filter((r) => r.session 
 </script>
 
 <template>
-  <div>
-    <section class="card card-flat" aria-label="期貨表" style="margin-top:1rem">
+  <div class="fut-grid">
+    <section class="card card-flat" aria-label="期貨表">
       <h2 class="card-title">期貨
         <span class="segmented segmented-sm" role="radiogroup" aria-label="選擇時段" style="margin-left:1rem">
           <label v-for="[k, t] in [['day', '日盤'], ['night', '夜盤']]" :key="k" class="segmented-item">
@@ -36,7 +36,7 @@ const rows = computed(() => (props.snap?.buysell ?? []).filter((r) => r.session 
       </table>
     </section>
 
-    <section class="card card-flat" aria-label="權值股力道" style="margin-top:1rem">
+    <section class="card card-flat" aria-label="權值股力道">
       <h2 class="card-title">權值股買賣力道<small>09:00–13:30 記錄</small></h2>
       <WeightedPie :w="w" />
       <dl class="data-list">

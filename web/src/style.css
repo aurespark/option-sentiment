@@ -328,3 +328,8 @@ tr.atm th { background: var(--atm); }
   .fit-strikes { grid-template-columns: minmax(29rem, 1fr) minmax(0, 1fr); }
 }
 
+
+/* 期貨/權值股頁左右並排，不上下捲（均 2026-12-28） */
+.fut-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; align-items: start; }
+.fut-grid .card { --card-padding: .6rem .8rem; }
+@media (max-width: 900px) { .fut-grid { grid-template-columns: minmax(0, 1fr); } }
