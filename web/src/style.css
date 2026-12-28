@@ -288,14 +288,15 @@ tr.atm th { background: var(--atm); }
   .fit-strikes .research-table { flex: none; max-height: 35%; overflow: auto; }
 
   /* 走勢：左兩張圖上下，右邊訊號表 */
-  .fit-history { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  .fit-history { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; grid-template-rows: auto auto minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
   .fit-history > .alert { grid-column: 1 / -1; }
   /* 每個區塊指定列位：沒有錯誤訊息時第 1 列是空的，不指定的話第一張圖會被自動排進那列（高度 0） */
-  .fit-history > .area-chart:nth-of-type(1) { grid-column: 1; grid-row: 2; }
-  .fit-history > .area-chart:nth-of-type(2) { grid-column: 1; grid-row: 3; }
-  .fit-history .area-signals { grid-column: 2; grid-row: 2 / 4; }
-  .fit-history:not(:has(> .alert)) { grid-template-rows: 0 minmax(0, 1fr) minmax(0, 1fr); row-gap: 0; }
-  .fit-history:not(:has(> .alert)) > .area-chart:nth-of-type(2) { margin-top: 1rem; }
+  .fit-history > .hist-range { grid-column: 1 / -1; grid-row: 2; }
+  .fit-history > .area-chart:nth-of-type(1) { grid-column: 1; grid-row: 3; }
+  .fit-history > .area-chart:nth-of-type(2) { grid-column: 1; grid-row: 4; }
+  .fit-history .area-signals { grid-column: 2; grid-row: 3 / 5; }
+  .fit-history:not(:has(> .alert)) { grid-template-rows: 0 auto minmax(0, 1fr) minmax(0, 1fr); }
+  
 
   /* Log：表格佔滿，表頭固定 */
   .fit-log { display: flex; flex-direction: column; }
@@ -333,3 +334,8 @@ tr.atm th { background: var(--atm); }
 .fut-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; align-items: start; }
 .fut-grid .card { --card-padding: .6rem .8rem; }
 @media (max-width: 900px) { .fut-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.hist-range { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.hist-range .segmented { margin: 0; width: fit-content; }
+.hist-range .segmented-item { min-width: 0; padding: 0 .6rem; font-size: .8rem; }
+.hist-dt { width: auto; }

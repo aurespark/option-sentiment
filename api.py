@@ -541,7 +541,9 @@ def create_app(cfg, src):
     @app.get("/api/weighted/macd")
     def get_weighted_macd(start: Start = None, end: End = None):
         s, e = time_range(start, end, from_0800)
-        rows = query("SELECT ts, total_vol, instant_vol, amount, buy, sell, diff FROM weighted WHERE ts >= ? AND ts < ? ORDER BY rowid", (s, e))
+        # 權值股只在日盤 09:00-13:30 有意義，夜盤段不畫 MACD（均 2026-12-28）
+        rows = query("SELECT ts, total_vol, instant_vol, amount, buy, sell, diff FROM weighted "
+                     "WHERE ts >= ? AND ts < ? AND substr(ts,12,5) BETWEEN '09:00' AND '13:30' ORDER BY rowid", (s, e))
         out = macd_1m([(datetime.strptime(r[0], TS), *r[1:]) for r in rows])
         cols = ["minute", "total_vol", "instant_vol", "amount", "buy", "sell", "diff", "buy_ratio", "sell_ratio",
                 "net", "ema_fast", "ema_slow", "dif", "macd", "osc", "signal"]
