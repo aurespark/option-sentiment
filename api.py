@@ -34,7 +34,7 @@ from calc.gap import butterfly, candles, iv_residual, mid, sr_strength
 from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
 from calc.volatility import VolResult, balance, call_vol as strike_call_vol, put_vol as strike_put_vol
 from collector import merge
-from engine import FUT_ROOTS, SPOT
+from engine import FUT_ROOTS, SPOT, tsmc_futures_value
 from store import TS
 
 MAX_RANGE = timedelta(days=3)  # 一次查詢的時間上限，避免整個 DB 撈出來
@@ -151,8 +151,10 @@ def snapshot(cfg, src):
         "connected": src.status.get("connected"),
         "data_age": round(time.time() - last, 1) if last else None,  # 距離上一筆 DDE 更新的秒數
         "quotes": {"spot": parse_number(q.get(SPOT)), "futures": parse_number(q.get(f"FITXN{near}.TF-Price")),
-                   "tsmc": parse_number(q.get("2330.TW-Price")), "tsmc_futures": parse_number(q.get(f"FICDFN{near}.TF-Price")),
+                   "tsmc": parse_number(q.get("2330.TW-Price")),
+                   "tsmc_futures": tsmc_futures_value(q, latest.get("time") or datetime.now(), near),
                    "otc": parse_number(q.get("TPFI.TW-Price"))},
+        "adr": latest.get("adr"),  # ADR 換算（Investing 抓取，含結構溢價，見 fetchers/adr.py）
         "atm": latest.get("atm"),
         # 雙契約實際推導結果；engine 還沒 tick 就用現在時間推導
         "contracts": latest.get("contracts") or {"auto": bool(cfg["options"].get("auto", True)),
@@ -357,8 +359,8 @@ def create_app(cfg, src):
     def get_gap(contract: Contract = None):
         """履約價缺口監控（繪圖）：最新一分鐘 11 檔梯表（Bid/Ask、量增量、缺口 1A/1B、
         壓力支撐強度未驗證）+ 加權指數與各檔權利金今日 5 分鐘 K 線 + 平衡價。
-        淨主動買待 InSize/OutSize 存表（週六），call_net/put_net 先回 None（前端顯示 --），
-        量條用最近 1 分鐘總量增量代理。空資料回一致空結構，不 500。"""
+        買量=外盤增量、賣量=內盤增量（option_quote call_in/out、put_in/out 最近 1 分鐘差）；
+        內外盤無值時買/賣/net 回 None（前端 --），量條退回總量增量代理。空資料回空結構，不 500。"""
         contract = contract or min(resolve_contracts(cfg["options"], datetime.now()).values(),
                                    key=lambda c: c["expiry"])["contract"]
         latest = query("SELECT MAX(ts) FROM option_quote WHERE contract=?", (contract,))[0][0]
@@ -373,24 +375,33 @@ def create_app(cfg, src):
             fut = r[0][0] if r else None
         t = years_to_expiry(datetime.strptime(minute, "%Y-%m-%d %H:%M"), contract)
         prev_min = (datetime.strptime(minute, "%Y-%m-%d %H:%M") - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
-        prev_vol = {(o, k): (cv, pv) for o, k, cv, pv in query(
-            "SELECT offset, strike, MAX(call_volume), MAX(put_volume) FROM option_quote "
+        have_flow = {"call_in", "call_out", "put_in", "put_out"} <= \
+            {r[1] for r in query("PRAGMA table_info(option_quote)")}  # 舊 DB 未補欄時降級
+        flow_cols = "MAX(call_in), MAX(call_out), MAX(put_in), MAX(put_out)" if have_flow else "NULL, NULL, NULL, NULL"
+        prev_vol = {(o, k): rest for o, k, *rest in query(
+            f"SELECT offset, strike, MAX(call_volume), MAX(put_volume), {flow_cols} FROM option_quote "
             "WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike", (prev_min, contract))}
         rows = []
         for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
-                       "MAX(call_volume), MAX(put_volume), AVG(call_oi), AVG(put_oi) "
+                       f"MAX(call_volume), MAX(put_volume), AVG(call_oi), AVG(put_oi), {flow_cols} "
                        "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike ORDER BY offset",
                        (minute, contract)):
-            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi = r
-            pcv, ppv = prev_vol.get((offset, strike), (None, None))
+            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi, ci, co, pi, po = r
+            pcv, ppv, pci, pco, ppi, ppo = prev_vol.get((offset, strike), (None,) * 6)
+            def fdelta(cur, prev):  # 累計內外盤 1 分鐘增量；歸零重計時用目前累計
+                if cur is None or prev is None:
+                    return None
+                return cur - prev if cur >= prev else cur
+            cbv, csv_, pbv, psv = fdelta(co, pco), fdelta(ci, pci), fdelta(po, ppo), fdelta(pi, ppi)
             rows.append({"offset": offset, "strike": strike, "call_bid": cb, "call_ask": ca,
                          "put_bid": pb, "put_ask": pa, "call_volume": cv, "put_volume": pv,
                          "call_oi": coi, "put_oi": poi,
                          "call_vol_delta": cv - pcv if cv is not None and pcv is not None else None,
                          "put_vol_delta": pv - ppv if pv is not None and ppv is not None else None,
-                         "call_net": None, "put_net": None,  # 待 InSize/OutSize 存表
-                         "call_buy_vol": None, "call_sell_vol": None,  # 買/賣量拆分待欄位驗證
-                         "put_buy_vol": None, "put_sell_vol": None,
+                         "call_net": cbv - csv_ if cbv is not None and csv_ is not None else None,
+                         "put_net": pbv - psv if pbv is not None and psv is not None else None,
+                         "call_buy_vol": cbv, "call_sell_vol": csv_,
+                         "put_buy_vol": pbv, "put_sell_vol": psv,
                          "call_iv": implied_vol(mid(cb, ca), fut, strike, t, True),
                          "put_iv": implied_vol(mid(pb, pa), fut, strike, t, False)})
         atm_strike = next((r["strike"] for r in rows if r["offset"] == 0), None)

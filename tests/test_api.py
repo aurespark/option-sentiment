@@ -79,7 +79,8 @@ with tempfile.TemporaryDirectory() as tmp:
     gp = c.get("/api/volatility/gap", params={"contract": "週三"}).json()
     assert len(gp["rows"]) == 11 and gp["rows"][5]["strike"] == 38900 and gp["rows"][5]["call_net"] is None, gp
     assert gp["rows"][5]["call_vol"] is not None and gp["rows"][5]["cp_diff"] is not None, gp["rows"][5]
-    assert gp["rows"][5]["call_buy_vol"] is None and gp["balance"]["closest_strike"] is not None, gp
+    assert gp["rows"][5]["call_buy_vol"] is None and gp["balance"]["closest_strike"] is not None, gp  # 內外盤無值降級
+    assert "adr" in s and s["quotes"]["tsmc_futures"] is None  # 日盤台積電期無假報價不假裝
     assert gp["index_candles"] and gp["strike_candles"]["38900C"] and gp["balance_price"] is not None, gp
     rs = c.get("/api/research/status", params=day).json()
     assert rs["research_rows"] == 60 and rs["option_quote_rows"] == 30 * 22 and rs["skew_rows"] == 60, rs

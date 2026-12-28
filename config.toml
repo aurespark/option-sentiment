@@ -62,3 +62,10 @@ db = "data/collector.db"
 csv_dir = "data/csv"
 export_dir = "data/export"   # 每日研究資料 zip（research-YYYY-MM-DD.zip），上傳給 Lotus 離線分析用
 settings = "data/settings.json"   # 網頁上改的設定，覆蓋本檔
+
+[adr]
+enabled = true      # 台積電 ADR 換算：背景每 60 秒抓 Investing TSM + USD/TWD（XQ DDE 不提供海外資訊輸出）
+interval_seconds = 60
+weight = 0.44       # 台積電占加權指數權重（2026-11-30 約 44.02%，每月更新）
+usd_twd = 33.04     # 匯率抓不到時的預設值（2026-12-24 收盤 33.043，久了要更新）
+# url / fx_url 可覆寫 Investing 頁面（改版時改這裡，不用改程式）

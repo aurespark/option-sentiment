@@ -196,6 +196,7 @@ class LiveCollector:
 
     def run(self):
         from dde import DdeClient
+        from fetchers.adr import AdrFetcher
         from fetchers.taifex import fetch_html, parse_top
 
         cfg, store = self.cfg, self.store
@@ -206,7 +207,10 @@ class LiveCollector:
                       f"{'已連線' if connected else '連不到'} {cfg['dde']['service']}|{cfg['dde']['topic']}"
                       + ("" if connected else f"（{client.err()}），會自動重連。XQ 是否已開啟並登入？"))
             sub = Subscriber(client, self.quotes, store, should_stop=self.stop.is_set)
-            self.engine = Engine(cfg, store, self.quotes, sub, fetch_top=lambda: parse_top(fetch_html()))
+            adr = AdrFetcher(cfg, store.log)
+            adr.start()  # 背景 60 秒抓一次 Investing，不阻塞收資料
+            self.engine = Engine(cfg, store, self.quotes, sub,
+                                 fetch_top=lambda: parse_top(fetch_html()), adr_source=adr)
             self.ready.set()
             last = None
             retry_at = time.monotonic() + 5      # 下次重連時間
@@ -255,6 +259,8 @@ class LiveCollector:
                         store.log("collector", "ERROR", f"tick 失敗：{type(e).__name__}: {e}", now)
                 time.sleep(0.01)
         finally:
+            if 'adr' in locals():
+                adr.stop()
             client.close()
             store.log("dde", "INFO", "已斷開 DDE（XQ 端訂閱一併結束）")
             store.commit()

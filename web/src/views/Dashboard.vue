@@ -18,10 +18,15 @@ const vol = computed(() => cur.value.volatility ?? props.snap?.volatility ?? [])
 const judge = computed(() => vol.value[0])
 const pcr = computed(() => cur.value.pcr ?? props.snap?.pcr ?? {})
 const errors = computed(() => Object.entries(props.snap?.errors ?? {}))
+const adr = computed(() => props.snap?.adr ?? {})
+const pct = (v) => (v == null ? '--' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)}%`)
 const ticker = computed(() => [
   ['加權指數', fmt(q.value.spot)], ['台指期', fmt(q.value.futures)], ['期現價差', signed(diff(q.value.futures, q.value.spot))],
   ['台積電', fmt(q.value.tsmc)], ['台積電期', fmt(q.value.tsmc_futures)], ['台積電價差', signed(diff(q.value.tsmc_futures, q.value.tsmc))],
-  ['櫃買指數', fmt(q.value.otc)],
+  ['ADR(USD)', fmt(adr.value.adr_usd)], ['USD/TWD', fmt(adr.value.usd_twd, 3)],
+  ['ADR換算', fmt(adr.value.adr_twd)], ['ADR折溢價', pct(adr.value.adr_premium)],
+  ['ADR推估點數', signed(adr.value.adr_index_points, 0)],
+  ['匯率1%影響', signed(adr.value.fx_sensitivity_points, 0)], ['櫃買指數', fmt(q.value.otc)],
 ])
 // 雙契約同時收集：兩 leg 並列關鍵數字
 const legName = (leg) => {

@@ -4,8 +4,8 @@ import { diff, fmt, signed } from './format.js'
 
 // 上下 5 檔梯表（2026-12-28 均定案版式）：Call 左 Put 右，買量淡粉條、價格藍底藍字、
 // 賣量淡綠條、波動橘柱靠履約價（負波動淡藍），標記價平/中位/最小差。
-// 買/賣量拆分待 BidSize/AskSize 或內外盤欄位驗證：現在買量欄先放 1 分鐘總量增量
-// （方向未分，caption 明標），賣量欄 --；欄位 call_buy_vol 等有值時自動改顯示拆分。
+// 買量=外盤（OutSize）1 分鐘增量、賣量=內盤（InSize）增量；內外盤無值時
+// 買量欄退回總量增量代理（caption 明標方向未分）、賣量欄 --。
 const props = defineProps({ block: Object, title: String, rows: Array, balance: Object, clickable: Boolean })
 const emit = defineEmits(['pick'])
 const strikes = computed(() => [...(props.rows ?? props.block?.strikes ?? [])].sort((a, b) => b.strike - a.strike))
@@ -15,14 +15,16 @@ const maxQty = computed(() => Math.max(1, ...strikes.value.flatMap((d) =>
   [d.call_buy_vol, d.call_sell_vol, d.put_buy_vol, d.put_sell_vol, d.call_vol_delta, d.put_vol_delta].map((v) => v ?? 0))))
 const pct = (v, max) => (v == null ? 0 : Math.min(100, (Math.abs(v) / max) * 100))
 // 買量欄顯示值：拆分優先，否則總量增量代理
-const buyQty = (d, side) => d[`${side}_buy_vol`] ?? d[`${side}_vol_delta`]
+const split = computed(() => strikes.value.some((d) => d.call_buy_vol != null || d.call_sell_vol != null
+  || d.put_buy_vol != null || d.put_sell_vol != null))
+const buyQty = (d, side) => (split.value ? d[`${side}_buy_vol`] : d[`${side}_vol_delta`])
 const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
 </script>
 
 <template>
   <div v-if="strikes.length" class="ladder-wrap">
   <table class="ladder">
-    <caption>{{ title ? `${title}｜` : '' }}價平上下 {{ (strikes.length - 1) / 2 }} 檔｜買量欄目前為 1 分鐘總量增量（方向未分），買/賣拆分待欄位驗證</caption>
+    <caption>{{ title ? `${title}｜` : '' }}價平上下 {{ (strikes.length - 1) / 2 }} 檔｜{{ split ? '買量=外盤增量、賣量=內盤增量（1 分鐘）' : '內外盤無值，買量欄為總量增量（方向未分）、賣量 --' }}</caption>
     <thead>
       <tr><th colspan="5" scope="colgroup">CALL</th><th scope="col">履約價</th><th colspan="5" scope="colgroup">PUT</th><th scope="col">C−P</th></tr>
       <tr>

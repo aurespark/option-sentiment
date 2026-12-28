@@ -23,7 +23,8 @@ FUT_DEPTH_FIELDS = ("TotalVolume", "NWTotalBidContract", "NWTotalBidSize",
                     "NWTotalAskContract", "NWTotalAskSize")
 STOCK_FIELDS = ("Bid", "Ask", "Price", "TotalVolume", "Volume")
 OPT_FIELDS = ("Bid", "Price", "Ask")  # Price 是研究原始資料，保留
-PCR_FIELDS = ("TotalVolume", "OI")  # PCR 用；欄位名查 XQ 官方 DDE 文件（未平倉=OI 不是 OpenInterest），中信版未實機驗證，config 開關後、預設關
+PCR_FIELDS = ("TotalVolume", "OI")  # PCR 用；欄位名查 XQ 官方 DDE 文件（未平倉=OI 不是 OpenInterest），2026-12-20 實機驗證有值
+FLOW_FIELDS = ("InSize", "OutSize")  # 內盤（主動賣）/外盤（主動買）；XQ 官方欄位表有，中信版選擇權有無值未實機驗證，無值降級顯示 --
 BLOCKS = ("判斷價平", "自定價平")
 
 # (時間, 任務)；13:45 停止波動時記錄現貨收盤（VBA SaveDaySpotClose）
@@ -43,11 +44,23 @@ def in_weighted_window(t):
     return time(9) <= t <= time(13, 30)
 
 
+def tsmc_futures_value(q, now, near):
+    """台積電期貨價：日盤取代號不含 N、夜盤含 N（舊 snapshot 固定夜盤代號，日盤無值）。
+    該時段代號沒值時退回另一時段（收盤殘值），都沒值回 None。"""
+    day = time(8, 45) <= now.time() <= time(13, 45)
+    first, second = (f"FICDF{near}.TF-Price", f"FICDFN{near}.TF-Price") if day else \
+        (f"FICDFN{near}.TF-Price", f"FICDF{near}.TF-Price")
+    v = parse_number(q.get(first))
+    return v if v is not None else parse_number(q.get(second))
+
+
 class Engine:
-    def __init__(self, cfg, store, quotes, subscribe, fetch_top=None):
+    def __init__(self, cfg, store, quotes, subscribe, fetch_top=None, adr_source=None):
         """quotes：{item: XQ 原始值}，由 DDE callback 更新。subscribe(set)：要訂閱的完整 item 集合。
         fetch_top()：回傳權值股 [(代號, 名稱, 占比)]；None 表示不上網（重播用），只用 DB 裡最近一份清單。"""
         self.store, self.q, self.subscribe, self.fetch_top = store, quotes, subscribe, fetch_top
+        self.adr_source = adr_source  # AdrFetcher（背景抓 Investing）；None = 不抓（重播/測試）
+        self._flow_state = None  # 內外盤有無值狀態，log 只記變化
         self.done = set()
         self.errors = {}
         self.seq_date, self.seq = None, 0
@@ -74,7 +87,7 @@ class Engine:
     # ---- 訂閱 ----
     def base_items(self):
         f = self.cfg["futures"]
-        items = {SPOT, "TPFI.TW-Price"}
+        items = {SPOT, "TPFI.TW-Price", "2330.TW-Price"}  # 台積電現股存表用，不靠權值股清單
         for root in FUT_ROOTS:  # 顯示的 28 列全訂 Price+量+深度，日盤不含 N、夜盤含 N
             for n in ("", "N"):
                 for m in (f["near"], f["far"]):
@@ -126,6 +139,7 @@ class Engine:
             if now.time() >= at and (now.date(), name) not in self.done:
                 self.done.add((now.date(), name))
                 self._guard(name, getattr(self, f"task_{name}"), now)
+        self._guard("adr", self._update_adr, now)
         if in_session(now):  # 休市日不收資料（假日前一晚夜盤到清晨仍收，見 calc.contract）
             self._guard("volatility", self._volatility, now)
         if in_weighted_window(now.time()) and is_trading_day(now.date()):
@@ -146,6 +160,17 @@ class Engine:
     def sym(self, leg, cp, k, field):
         info = self.legs[leg]["info"]
         return f"{option_symbol(info['code'], info['month'], cp, k)}-{field}"
+
+    def _update_adr(self, now):
+        """ADR 換算快照（給 Dashboard 與 research 存表）：抓取值來自背景 AdrFetcher，
+        這裡只做換算、不上網。台積電現股夜盤為收盤殘值，溢價以此為基準。"""
+        from fetchers.adr import convert
+        raw = self.adr_source.get() if self.adr_source else {}
+        spot = parse_number(self.q.get(SPOT)) or self.store.latest_daily("spot_close", now.date())
+        self.latest["adr"] = {**convert(raw.get("adr_usd"), raw.get("usd_twd"),
+                                         parse_number(self.q.get("2330.TW-Price")), spot,
+                                         float(self.cfg.get("adr", {}).get("weight", 0.44))),
+                              "ts": raw.get("ts")}
 
     def _volatility(self, now):
         """雙契約同時算：每 leg 各有判斷價平（權重表分週三/週五）與自定價平
@@ -172,9 +197,10 @@ class Engine:
                                 BLOCKS[1]: strike_ladder(custom, o["step"], o["levels"])}
                 st["items"] = {self.sym(leg, cp, k, f) for ks in st["blocks"].values()
                                for k in ks for cp in "CP" for f in OPT_FIELDS}
-                if self.pcr_enabled:  # PCR 只算判斷價平上下檔，不為自定區塊多訂量/OI
-                    st["items"] |= {self.sym(leg, cp, k, f) for k in st["blocks"][BLOCKS[0]]
-                                    for cp in "CP" for f in PCR_FIELDS}
+                # 量/OI 與內外盤只訂判斷價平上下檔，不為自定區塊多訂（雙契約內外盤 +88）
+                fields = FLOW_FIELDS + (PCR_FIELDS if self.pcr_enabled else ())
+                st["items"] |= {self.sym(leg, cp, k, f) for k in st["blocks"][BLOCKS[0]]
+                                for cp in "CP" for f in fields}
                 self._resubscribe()
                 self.store.log("options", "INFO",
                                f"掛載選擇權 {info['contract']} TX{info['code']}N{info['month']}："
@@ -186,19 +212,33 @@ class Engine:
                         for k in ks]
                 res[name], st["snaps"][name] = calc_block(name, rows, st["snaps"].get(name))
             judge_r, custom_r = res[BLOCKS[0]], res[BLOCKS[1]]
-            # 梯表量條：買/賣拆分待 BidSize/AskSize 或內外盤欄位驗證，先給 1 分鐘總量增量（方向未分）
+            # 梯表量條：買量=外盤（OutSize）1 分鐘增量、賣量=內盤（InSize）增量；
+            # 內外盤無值時買/賣為 None（前端 --），總量增量保留當代理對照
             hist = st.setdefault("vol_hist", [])
-            cur_vol = {(cp, k): parse_number(self.q.get(self.sym(leg, cp, k, "TotalVolume")))
-                       for k in st["blocks"][BLOCKS[0]] for cp in "CP"} if self.pcr_enabled else {}
+            cur_vol = {(cp, k, f): parse_number(self.q.get(self.sym(leg, cp, k, f)))
+                       for k in st["blocks"][BLOCKS[0]] for cp in "CP"
+                       for f in ("TotalVolume", *FLOW_FIELDS)}
             hist.append((now, cur_vol))
             while hist and (now - hist[0][0]).total_seconds() > 70:
                 hist.pop(0)
             old_vol = next((v for t, v in hist if (now - t).total_seconds() >= 50), {})
+            def delta(cp, k, f):
+                cur, old = cur_vol.get((cp, k, f)), old_vol.get((cp, k, f))
+                if cur is None or old is None:
+                    return None
+                return cur - old if cur >= old else cur  # 日/夜盤累計歸零重計
             for d in judge_r.strikes:
                 for cp, side in (("C", "call"), ("P", "put")):
-                    cur, old = cur_vol.get((cp, d["strike"])), old_vol.get((cp, d["strike"]))
-                    d[f"{side}_vol_delta"] = cur - old if cur is not None and old is not None else None
-                    d[f"{side}_buy_vol"] = d[f"{side}_sell_vol"] = None  # 欄位預留，待驗證後填
+                    d[f"{side}_vol_delta"] = delta(cp, d["strike"], "TotalVolume") if self.pcr_enabled else None
+                    d[f"{side}_buy_vol"] = delta(cp, d["strike"], "OutSize")
+                    d[f"{side}_sell_vol"] = delta(cp, d["strike"], "InSize")
+            flow_ok = any(v is not None for (cp, k, f), v in cur_vol.items() if f in FLOW_FIELDS)
+            if leg == LEGS[0] and flow_ok != self._flow_state:
+                if self._flow_state is not None or not flow_ok:
+                    self.store.log("options", "INFO" if flow_ok else "WARNING",
+                                   "內外盤 InSize/OutSize 有值，梯表買/賣量顯示真值" if flow_ok else
+                                   "內外盤 InSize/OutSize 目前無值（中信版可能不給），梯表買/賣量顯示 --，存表為 NULL", now)
+                self._flow_state = flow_ok
             judge_r.balance = balance(judge_r, o["step"])
             judge_r.skew = skew(judge_r)
             judge_r.spread_atm = spread_atm(judge_r)
@@ -227,10 +267,15 @@ class Engine:
                     quote = [parse_number(self.q.get(self.sym(leg, cp, k, f))) for cp in "CP" for f in OPT_FIELDS]
                     vols = [parse_number(self.q.get(self.sym(leg, cp, k, f))) if self.pcr_enabled else None
                             for f in PCR_FIELDS for cp in "CP"]  # call_volume, put_volume, call_oi, put_oi
-                    raw.append((i - half, k, *quote, *vols))
+                    flow = [parse_number(self.q.get(self.sym(leg, cp, k, f)))
+                            for cp in "CP" for f in FLOW_FIELDS]  # call_in, call_out, put_in, put_out
+                    raw.append((i - half, k, *quote, *vols, *flow))
                 self.store.add_option_quotes(now, info["contract"], raw)
                 self.store.add_research(now, info["contract"], judge, spot_v, fut_v, price, judge_r,
-                                        *depth, self.latest.get("weighted"), pcr=pcr)
+                                        *depth, self.latest.get("weighted"), pcr=pcr,
+                                        tsmc_spot=parse_number(self.q.get("2330.TW-Price")),
+                                        tsmc_fut=tsmc_futures_value(self.q, now, self.cfg["futures"]["near"]),
+                                        adr=self.latest.get("adr"))
             legs_latest[leg] = {"info": info,
                                 "atm": dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
                                 "volatility": (judge_r, custom_r),

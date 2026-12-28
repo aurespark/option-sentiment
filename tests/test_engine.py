@@ -178,11 +178,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(x == 1.0 for x in adv)  # Call 委買每秒 +1 → 進退 +1
 
     # 期貨 28 列全訂 Price+量+深度；雙契約同時收集：
-    # 總訂閱（判斷=自定價平）440，自定價平不同時 572（含 PCR 雙契約 88）
+    # 總訂閱（判斷=自定價平）528，自定價平不同時 660（含 PCR 雙契約 88 + 內外盤雙契約 88）
     e, subs = make(tmp, fake_quotes(38880))
     e.tick(at(MON, 10))
     items = subs[-1]
-    assert len(items) == 440, len(items)
+    assert len(items) == 528, len(items)
     assert "FITXN12.TF-TotalVolume" in items and "FITXN12.TF-NWTotalBidSize" in items
     assert "FITX12.TF-TotalVolume" in items and "FITX12.TF-NWTotalBidContract" in items  # 日盤近月也要量與深度
     assert "FICDFN01.TF-Price" in items and "FICDF01.TF-TotalVolume" in items  # 其他商品日盤也要量
@@ -190,11 +190,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not any("-Name" in i or "Each" in i for i in items)
     assert "TX2N12C38900.TF-Price" in items and "TXVN12P38950.TF-Ask" in items  # 雙契約 Bid/Price/Ask 保留
     assert any("-OI" in i for i in items)  # PCR 已開啟，訂量/OI
+    assert "TX2N12C38900.TF-InSize" in items and "TXVN12P38950.TF-OutSize" in items  # 內外盤雙契約
+    assert "2330.TW-Price" in items  # 台積電現股存表
     cfg2 = copy.deepcopy(e.cfg)
     cfg2["options"]["custom_atm"] = 39500
     e2 = Engine(cfg2, Store(":memory:"), fake_quotes(38880), subs.append, fetch_top=lambda: TOP)
     e2.tick(at(MON, 10))
-    assert len(subs[-1]) == 572, len(subs[-1])
+    assert len(subs[-1]) == 660, len(subs[-1])
     # research 存 spread_atm/skew_norm；PCR 已開啟但假報價無量/OI，ratio 為 None
     r = e.store.db.execute("SELECT spread_atm, spread_abs, skew_norm, pc_vol_ratio FROM research LIMIT 1").fetchone()
     assert r[0] is not None and r[1] == abs(r[0]) and r[2] is not None and r[3] is None, r
@@ -207,20 +209,27 @@ with tempfile.TemporaryDirectory() as tmp:
         for k in range(38650, 39201, 50):
             q[f"TX{wk}N12C{k}.TF-TotalVolume"], q[f"TX{wk}N12P{k}.TF-TotalVolume"] = "100", "200"
             q[f"TX{wk}N12C{k}.TF-OI"], q[f"TX{wk}N12P{k}.TF-OI"] = "1000", "1500"
+            q[f"TX{wk}N12C{k}.TF-InSize"], q[f"TX{wk}N12C{k}.TF-OutSize"] = "30", "70"
+            q[f"TX{wk}N12P{k}.TF-InSize"], q[f"TX{wk}N12P{k}.TF-OutSize"] = "80", "20"
     cfg3 = copy.deepcopy(CFG)
     cfg3["research"]["pcr_enabled"] = True
     cfg3["paths"] = {"db": ":memory:", "csv_dir": str(Path(tmp) / "csv")}
     subs3 = []
     e3 = Engine(cfg3, Store(":memory:"), q, subs3.append, fetch_top=lambda: TOP)
     e3.tick(at(MON, 10))
-    assert len(subs3[-1]) == 440, len(subs3[-1])  # 雙契約含 PCR 88
+    assert len(subs3[-1]) == 528, len(subs3[-1])  # 雙契約含 PCR 88 + 內外盤 88
     assert e3.latest["pcr"]["volume"]["ratio"] == 2.0 and e3.latest["pcr"]["oi"]["ratio"] == 1.5
     r = e3.store.db.execute("SELECT pc_vol_ratio, pc_oi_ratio, call_volume, put_oi FROM research "
                             "WHERE contract='週三' LIMIT 1").fetchone()
     assert r == (2.0, 1.5, 1100.0, 16500.0), r
-    oq = e3.store.db.execute("SELECT call_volume, put_volume, call_oi, put_oi FROM option_quote "
-                             "WHERE offset=0 AND contract='週五'").fetchone()
-    assert oq == (100.0, 200.0, 1000.0, 1500.0), oq
+    oq = e3.store.db.execute("SELECT call_volume, put_volume, call_oi, put_oi, call_in, call_out, put_in, put_out "
+                             "FROM option_quote WHERE offset=0 AND contract='週五'").fetchone()
+    assert oq == (100.0, 200.0, 1000.0, 1500.0, 30.0, 70.0, 80.0, 20.0), oq
+    # 台積電存表：現股（權值股假報價 100）與期貨日盤代號（假報價未給 FICDF 日盤 → None 不假裝）
+    r = e3.store.db.execute("SELECT tsmc_spot, tsmc_fut, adr_usd FROM research LIMIT 1").fetchone()
+    assert r == (100.0, None, None), r
+    # 內外盤無值降級 log：假報價有值時不警告；拿掉後下一秒警告一次
+    assert count(e3, "log", "module='options' AND message LIKE '%內外盤%無值%'") == 0
 
     # 雙契約換約只滾該 leg：12/23 週三結算 13:45 wed 滾 12/30 code5、fri 仍 12/25 Y
     q = fake_quotes(38880)
@@ -281,8 +290,10 @@ with tempfile.TemporaryDirectory() as tmp:
     con.close()
     st_old = Store(str(old))
     cols = {r[1] for r in st_old.db.execute("PRAGMA table_info(research)")}
-    assert {"spread_atm", "skew_norm", "pc_vol_ratio"} <= cols
-    assert "call_oi" in {r[1] for r in st_old.db.execute("PRAGMA table_info(option_quote)")}
+    assert {"spread_atm", "skew_norm", "pc_vol_ratio", "tsmc_spot", "tsmc_fut", "adr_usd",
+            "usd_twd", "adr_twd", "adr_premium", "adr_index_points"} <= cols
+    oq_cols = {r[1] for r in st_old.db.execute("PRAGMA table_info(option_quote)")}
+    assert {"call_oi", "call_in", "call_out", "put_in", "put_out"} <= oq_cols
     st_old.db.close()
 
 # 終端機管道斷掉（WinError 233）時，log 仍寫進 DB、不拋例外
