@@ -30,7 +30,7 @@ from calc.aggregate import agg_10s, macd_1m, pinning_stats, skew_events, skew_se
 from calc.atm import parse_weight
 from calc.common import parse_number
 from calc.contract import LEGS, resolve_contracts
-from calc.gap import butterfly, candles, iv_residual, mid, sr_strength
+from calc.gap import butterfly, candles, iv_residual, mid, price_volume, sr_strength
 from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
 from calc.volatility import VolResult, balance, call_vol as strike_call_vol, put_vol as strike_put_vol
 from collector import merge
@@ -301,6 +301,11 @@ def create_app(cfg, src):
         return {"columns": ["time", "skew", "dskew15", "futures", "dfut15", "skew_norm", "dskew_norm15"],
                 "rows": out, "stats": skew_events(series), "stats_norm": stats_norm}
 
+    def current_ladder(ts, contract):
+        """{履約價: offset}，只取 ts 這一秒的檔位。價平在同一分鐘內換檔時會有新舊兩組，
+        整分鐘平均若照 (offset, strike) 分組，每檔會列兩次、殘差與支撐壓力也算錯。"""
+        return dict(query("SELECT strike, offset FROM option_quote WHERE ts=? AND contract=?", (ts, contract)))
+
     @app.get("/api/volatility/smile")
     def get_smile(contract: Contract = None):
         """IV 微笑（分契約）：最新一分鐘各檔 Call/Put IV（BS 反解 mid）+ 量/OI 柱，
@@ -338,16 +343,18 @@ def create_app(cfg, src):
                     implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, pfut, strike, pt, False))
         mdt = datetime.strptime(minute, "%Y-%m-%d %H:%M")
         t = years_to_expiry(mdt, contract)
-        rows = []
-        for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
+        rows, ladder = [], current_ladder(latest, contract)
+        for r in query("SELECT strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
                        "AVG(call_volume), AVG(put_volume), AVG(call_oi), AVG(put_oi) "
-                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike ORDER BY offset",
+                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY strike ORDER BY strike",
                        (minute, contract)):
-            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi = r
+            strike, cb, ca, pb, pa, cv, pv, coi, poi = r
+            if strike not in ladder:
+                continue
             civ = implied_vol((cb + ca) / 2 if cb is not None and ca is not None else None, fut, strike, t, True)
             piv = implied_vol((pb + pa) / 2 if pb is not None and pa is not None else None, fut, strike, t, False)
             pc, pp = prev.get(strike, (None, None))
-            rows.append({"offset": offset, "strike": strike,
+            rows.append({"offset": ladder[strike], "strike": strike,
                          "call_iv": civ, "put_iv": piv,
                          "call_iv_prev": pc, "put_iv_prev": pp,
                          "call_delta": bs_delta(fut, strike, t, civ, True),
@@ -367,7 +374,7 @@ def create_app(cfg, src):
         latest = query("SELECT MAX(ts) FROM option_quote WHERE contract=?", (contract,))[0][0]
         if not latest:
             return {"time": None, "contract": contract, "rows": [], "index_candles": [],
-                    "strike_candles": {}, "balance_price": None, "balance": None}
+                    "strike_candles": {}, "strike_profile": {}, "balance_price": None, "balance": None}
         minute = latest[:16]
         fut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (minute,))[0][0]
         if fut is None:
@@ -379,22 +386,24 @@ def create_app(cfg, src):
         have_flow = {"call_in", "call_out", "put_in", "put_out"} <= \
             {r[1] for r in query("PRAGMA table_info(option_quote)")}  # 舊 DB 未補欄時降級
         flow_cols = "MAX(call_in), MAX(call_out), MAX(put_in), MAX(put_out)" if have_flow else "NULL, NULL, NULL, NULL"
-        prev_vol = {(o, k): rest for o, k, *rest in query(
-            f"SELECT offset, strike, MAX(call_volume), MAX(put_volume), {flow_cols} FROM option_quote "
-            "WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike", (prev_min, contract))}
-        rows = []
-        for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
+        prev_vol = {k: rest for k, *rest in query(
+            f"SELECT strike, MAX(call_volume), MAX(put_volume), {flow_cols} FROM option_quote "
+            "WHERE substr(ts,1,16)=? AND contract=? GROUP BY strike", (prev_min, contract))}
+        rows, ladder = [], current_ladder(latest, contract)
+        for r in query("SELECT strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
                        f"MAX(call_volume), MAX(put_volume), AVG(call_oi), AVG(put_oi), {flow_cols} "
-                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike ORDER BY offset",
+                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY strike ORDER BY strike",
                        (minute, contract)):
-            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi, ci, co, pi, po = r
-            pcv, ppv, pci, pco, ppi, ppo = prev_vol.get((offset, strike), (None,) * 6)
+            strike, cb, ca, pb, pa, cv, pv, coi, poi, ci, co, pi, po = r
+            if strike not in ladder:
+                continue
+            pcv, ppv, pci, pco, ppi, ppo = prev_vol.get(strike, (None,) * 6)
             def fdelta(cur, prev):  # 累計內外盤 1 分鐘增量；歸零重計時用目前累計
                 if cur is None or prev is None:
                     return None
                 return cur - prev if cur >= prev else cur
             cbv, csv_, pbv, psv = fdelta(co, pco), fdelta(ci, pci), fdelta(po, ppo), fdelta(pi, ppi)
-            rows.append({"offset": offset, "strike": strike, "call_bid": cb, "call_ask": ca,
+            rows.append({"offset": ladder[strike], "strike": strike, "call_bid": cb, "call_ask": ca,
                          "put_bid": pb, "put_ask": pa, "call_volume": cv, "put_volume": pv,
                          "call_oi": coi, "put_oi": poi,
                          "call_vol_delta": cv - pcv if cv is not None and pcv is not None else None,
@@ -424,23 +433,25 @@ def create_app(cfg, src):
         index_candles = candles(query(
             "SELECT ts, spot FROM market WHERE ts>=? AND spot IS NOT NULL "
             "AND substr(ts,12,5) BETWEEN '09:00' AND '13:30' ORDER BY ts", (day,)))
-        strike_candles = {}
+        strike_candles, strike_profile = {}, {}
         strikes = [r["strike"] for r in rows]
         if strikes:
             marks = ",".join("?" * len(strikes))
             per = {}
-            for ts, strike, cb, ca, pb, pa in query(
-                    f"SELECT ts, strike, call_bid, call_ask, put_bid, put_ask FROM option_quote "
+            for ts, strike, cb, ca, pb, pa, cv, pv in query(
+                    f"SELECT ts, strike, call_bid, call_ask, put_bid, put_ask, call_volume, put_volume FROM option_quote "
                     f"WHERE ts>=? AND contract=? AND strike IN ({marks}) ORDER BY ts", (day, contract, *strikes)):
-                per.setdefault(f"{int(strike)}C", []).append((ts, mid(cb, ca)))
-                per.setdefault(f"{int(strike)}P", []).append((ts, mid(pb, pa)))
-            strike_candles = {k: candles(v) for k, v in per.items()}
+                per.setdefault(f"{int(strike)}C", []).append((ts, mid(cb, ca), cv))
+                per.setdefault(f"{int(strike)}P", []).append((ts, mid(pb, pa), pv))
+            strike_candles = {k: candles([r[:2] for r in v]) for k, v in per.items()}
+            strike_profile = {k: price_volume(v) for k, v in per.items()}
         bal = query("SELECT balance_price FROM research WHERE contract=? AND balance_price IS NOT NULL "
                     "ORDER BY ts DESC LIMIT 1", (contract,))
         # 梯表標記沿用既有 balance()（中位/最小差），不重算一套
         bal_obj = balance(VolResult("", atm_strike=atm_strike or 0, strikes=rows), cfg["options"]["step"]) if atm_strike else None
         return {"time": minute, "contract": contract, "futures": fut, "rows": rows,
                 "index_candles": index_candles, "strike_candles": strike_candles,
+                "strike_profile": strike_profile,
                 "balance": bal_obj,
                 "balance_price": (bal_obj or {}).get("price", bal[0][0] if bal else None)}
 

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:fake": "vite --mode fake --port 8002 --strictPort",
     "build": "vite build",
     "test": "vitest run"
   },

@@ -1,9 +1,9 @@
 <script setup>
 import { computed } from 'vue'
-import { diff, fmt, signed } from './format.js'
+import { diff, fixed, fmt, signed } from './format.js'
 
-// 上下 5 檔梯表（2026-12-28 均定案版式）：Call 左 Put 右，買量淡粉條、價格藍底藍字、
-// 賣量淡綠條、波動橘柱靠履約價（負波動淡藍），標記價平/中位/最小差。
+// 上下 5 檔梯表：Call 左 Put 右，買量淡粉條、賣量淡綠條、買價紅字與賣價綠字以直線分隔、
+// 波動淡紫柱靠履約價（負波動灰），標記價平/中位/最小差。
 // 買量=外盤（OutSize）1 分鐘增量、賣量=內盤（InSize）增量；內外盤無值時
 // 買量欄退回總量增量代理（caption 明標方向未分）、賣量欄 --。
 const props = defineProps({ block: Object, title: String, rows: Array, balance: Object, clickable: Boolean })
@@ -29,38 +29,38 @@ const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
     <thead>
       <tr><th colspan="5" scope="colgroup">CALL</th><th scope="col">履約價</th><th colspan="5" scope="colgroup">PUT</th><th scope="col">C−P</th></tr>
       <tr>
-        <th scope="col">買量</th><th scope="col">買價</th><th scope="col">賣價</th><th scope="col">賣量</th><th scope="col">波動</th>
+        <th scope="col">買量</th><th scope="col" class="bid">買價</th><th scope="col" class="ask">賣價</th><th scope="col">賣量</th><th scope="col">波動</th>
         <th scope="col"></th>
-        <th scope="col">波動</th><th scope="col">買量</th><th scope="col">買價</th><th scope="col">賣價</th><th scope="col">賣量</th>
-        <th scope="col">波動差</th>
+        <th scope="col">波動</th><th scope="col">買量</th><th scope="col" class="bid">買價</th><th scope="col" class="ask">賣價</th><th scope="col">賣量</th>
+        <th scope="col" title="波動差">差</th>
       </tr>
     </thead>
     <tbody>
       <tr v-for="d in strikes" :key="d.strike"
           :class="{ atm: d.offset === 0, marked: bal && (d.strike === bal.strike || d.strike === bal.closest_strike) }">
-        <td class="qty" :class="{ hot: d.hot_call, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
+        <td class="qty" :class="{ hot: d.hot?.call_qty, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
           <span v-if="buyQty(d, 'call') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'call'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'call'), 0) }}</b></span>
           <span v-else class="none">--</span></td>
-        <td class="lpx">{{ fmt(d.call_bid) }}</td>
-        <td class="lpx">{{ fmt(d.call_ask) }}</td>
+        <td class="lpx bid">{{ fixed(d.call_bid) }}</td>
+        <td class="lpx ask">{{ fixed(d.call_ask) }}</td>
         <td class="qty">
           <span v-if="d.call_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.call_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.call_sell_vol, 0) }}</b></span>
           <span v-else class="none">--</span></td>
-        <td class="vol c" :class="{ hot: d.hot_call, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
-          <span class="vbar"><i :class="{ neg: (d.call_vol ?? 0) < 0 }" :style="{ width: pct(d.call_vol, maxVol) + '%' }"></i><b>{{ fmt(d.call_vol) }}</b></span></td>
+        <td class="vol c" :class="{ hot: d.hot?.call_iv, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'C' })">
+          <span class="vbar"><i :class="{ neg: (d.call_vol ?? 0) < 0 }" :style="{ width: pct(d.call_vol, maxVol) + '%' }"></i><b>{{ fixed(d.call_vol) }}</b></span></td>
         <th scope="row" class="strike">{{ fmt(d.strike, 0) }}
           <span v-if="d.offset === 0" class="tag atm-tag">價平</span>
           <span v-if="bal && d.strike === bal.strike" class="tag mid">中位</span>
           <span v-if="bal && d.strike === bal.closest_strike" class="tag min">最小差</span>
-          <small v-if="d.call_iv_resid != null || d.put_iv_resid != null">IV殘差 C {{ fmt(d.call_iv_resid, 3) }} / P {{ fmt(d.put_iv_resid, 3) }}</small>
+          <small v-if="d.call_iv_resid != null || d.put_iv_resid != null" title="IV 殘差">C {{ fmt(d.call_iv_resid, 3) }} / P {{ fmt(d.put_iv_resid, 3) }}</small>
         </th>
-        <td class="vol p" :class="{ hot: d.hot_put, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
-          <span class="vbar"><i :class="{ neg: (d.put_vol ?? 0) < 0 }" :style="{ width: pct(d.put_vol, maxVol) + '%' }"></i><b>{{ fmt(d.put_vol) }}</b></span></td>
-        <td class="qty" :class="{ hot: d.hot_put, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
+        <td class="vol p" :class="{ hot: d.hot?.put_iv, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
+          <span class="vbar"><i :class="{ neg: (d.put_vol ?? 0) < 0 }" :style="{ width: pct(d.put_vol, maxVol) + '%' }"></i><b>{{ fixed(d.put_vol) }}</b></span></td>
+        <td class="qty" :class="{ hot: d.hot?.put_qty, click: clickable }" @click="clickable && emit('pick', { strike: d.strike, side: 'P' })">
           <span v-if="buyQty(d, 'put') != null" class="qbar buy"><i :style="{ width: pct(buyQty(d, 'put'), maxQty) + '%' }"></i><b>{{ fmt(buyQty(d, 'put'), 0) }}</b></span>
           <span v-else class="none">--</span></td>
-        <td class="lpx">{{ fmt(d.put_bid) }}</td>
-        <td class="lpx">{{ fmt(d.put_ask) }}</td>
+        <td class="lpx bid">{{ fixed(d.put_bid) }}</td>
+        <td class="lpx ask">{{ fixed(d.put_ask) }}</td>
         <td class="qty">
           <span v-if="d.put_sell_vol != null" class="qbar sell"><i :style="{ width: pct(d.put_sell_vol, maxQty) + '%' }"></i><b>{{ fmt(d.put_sell_vol, 0) }}</b></span>
           <span v-else class="none">--</span></td>
@@ -68,9 +68,9 @@ const cpDiff = (d) => d.cp_diff ?? diff(d.call_vol, d.put_vol)
       </tr>
     </tbody>
     <tfoot v-if="block">
-      <tr><td colspan="4"></td><td class="sum c">{{ fmt(block.call_vol) }}</td>
+      <tr><td colspan="4"></td><td class="sum c">{{ fixed(block.call_vol) }}</td>
         <th scope="row" class="strike">合計</th>
-        <td class="sum p">{{ fmt(block.put_vol) }}</td><td colspan="4"></td>
+        <td class="sum p">{{ fixed(block.put_vol) }}</td><td colspan="4"></td>
         <td class="gap">{{ signed(block.cp_vol, 0).text }}</td></tr>
     </tfoot>
   </table>

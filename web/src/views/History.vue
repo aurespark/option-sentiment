@@ -48,16 +48,17 @@ const hhmmss = (t) => t.slice(11, 19)
 const col = (data, name) => data.rows.map((r) => r[data.columns.indexOf(name)])
 
 const volOption = computed(() => vol.value && {
-  tooltip: { trigger: 'axis' },
-  legend: {},
+  tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
+  legend: { top: 0 },
   grid: { left: 60, right: 60 },
   dataZoom: [{ type: 'inside' }, {}],
   xAxis: { type: 'category', data: col(vol.value, 'time').map(hhmmss) },
-  yAxis: [{ type: 'value', scale: true, name: 'Call / Put' }, { type: 'value', scale: true, name: 'C-P' }],
+  yAxis: [{ type: 'value', scale: true, name: 'Call / Put' }, { type: 'value', name: 'C-P', splitLine: { show: false } }],
   series: [
     { name: 'Call 波動', type: 'line', showSymbol: false, data: col(vol.value, 'call'), color: '#c62828' },
     { name: 'Put 波動', type: 'line', showSymbol: false, data: col(vol.value, 'put'), color: '#2e7d32', lineStyle: { type: 'dashed' } },
-    { name: 'C-P', type: 'line', showSymbol: false, yAxisIndex: 1, data: col(vol.value, 'cp'), color: '#1565c0' },
+    { name: 'C-P', type: 'bar', yAxisIndex: 1, color: '#78909c', itemStyle: { opacity: 0.5 },  // 從 0 軸往上紅、往下綠
+      data: col(vol.value, 'cp').map((v) => ({ value: v, itemStyle: { color: v >= 0 ? '#c62828' : '#2e7d32' } })) },
   ],
 })
 
@@ -65,7 +66,7 @@ const macdDay = computed(() => macd.value && { ...macd.value,
   rows: macd.value.rows.filter((r) => { const t = r[macd.value.columns.indexOf('minute')].slice(11, 16); return t >= '09:00' && t <= '13:30' }) })
 const macdOption = computed(() => macdDay.value && {
   tooltip: { trigger: 'axis' },
-  legend: {},
+  legend: { top: 0 },
   grid: { left: 60, right: 60 },
   dataZoom: [{ type: 'inside' }, {}],
   xAxis: { type: 'category', data: col(macdDay.value, 'minute').map((t) => t.slice(11, 16)) },
@@ -103,12 +104,12 @@ const signals = computed(() => {
     </div>
     <section class="area-chart" aria-labelledby="h-v10">
       <h2 id="h-v10">判斷價平波動（10 秒平均）</h2>
-      <Chart v-if="vol?.rows.length" :option="volOption" label="Call、Put 波動與 C-P 的 10 秒走勢" />
+      <Chart v-if="vol?.rows.length" :key="range" :option="volOption" label="Call、Put 波動折線與 C-P 長條（0 以上紅、以下綠）的 10 秒走勢" />
       <p v-else>--（此區間沒有紀錄）</p>
     </section>
     <section class="area-chart" aria-labelledby="h-macd">
       <h2 id="h-macd">權值股淨買賣 1 分 MACD<small>只畫日盤 09:00–13:30</small></h2>
-      <Chart v-if="macdDay?.rows.length" :option="macdOption" label="權值股淨買賣比的 MACD：OSC 長條、DIF 與 MACD 線" />
+      <Chart v-if="macdDay?.rows.length" :key="range" :option="macdOption" label="權值股淨買賣比的 MACD：OSC 長條、DIF 與 MACD 線" />
       <p v-else>--（此區間沒有日盤紀錄）</p>
     </section>
     <section class="area-signals" aria-labelledby="h-sig">

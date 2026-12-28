@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { fmt, liveState, mid, session, signed } from './format.js'
+import { fmt, hotCells, liveState, mid, priceBars, session, signed, strongest } from './format.js'
 
 test('4-1 數值格式與 -- 顯示', () => {
   expect(fmt(null)).toBe('--')
@@ -41,4 +41,28 @@ test('4-2 斷線狀態', () => {
   expect(liveState(true, { ...ok, data_age: null }).text).toContain('沒給報價')
   expect(liveState(true, { ...ok, data_age: 120 }).text).toContain('確認 XQ')
   expect(liveState(true, ok).level).toBe('ok')
+})
+
+test('缺口監控紅框：冷清不標、最多 3 格、量與 IV 分開標', () => {
+  const row = (strike, cq, pq, ci = 0, pi = 0) => ({ strike, call_vol_delta: cq, put_vol_delta: pq, call_iv_resid: ci, put_iv_resid: pi })
+  expect(hotCells([])).toEqual({})
+  expect(hotCells([row(1, 2, 0), row(2, 0, 0)])).toEqual({})  // 只有 2 口，不算異常
+  expect(hotCells([row(1, 12, 11), row(2, 12, 13)])).toEqual({})  // 大家都差不多
+  expect(hotCells([row(1, 100, 5), row(2, 4, 6, null, -0.05)])).toEqual({ 1: { call_qty: true }, 2: { put_iv: true } })
+  const many = hotCells([row(1, 0, 0, 0.03, 0.09), row(2, 0, 0, 0.08, 0.04), row(3, 0, 0, 0.07, 0.02)])
+  expect(many).toEqual({ 1: { put_iv: true }, 2: { call_iv: true }, 3: { call_iv: true } })
+})
+
+test('壓力支撐只取同類最強兩檔', () => {
+  const r = (strike, sr_type, sr_strength) => ({ strike, sr_type, sr_strength })
+  const rows = [r(1, '支撐', 0.3), r(2, '支撐', 0.9), r(3, '支撐', 0.5), r(4, '壓力', 0.1), r(5, '壓力', 0.4)]
+  expect(strongest(rows, '支撐').map((x) => x.strike)).toEqual([2, 3])
+  expect(strongest(rows, '壓力').map((x) => x.strike)).toEqual([5])
+})
+
+test('分價量柱：現價格、壓力支撐分區與各區最大量', () => {
+  const p = [[0, 5, 9], [5, 10, 3], [10, 15, 4], [15, 20, 0], [20, 25, 6], [25, 30, 2]]
+  expect(priceBars(p, 12).map((b) => [b.low, b.type, b.main])).toEqual([
+    [0, '支撐', true], [5, '支撐', false], [10, '現價', true], [20, '壓力', true], [25, '壓力', false]])
+  expect(priceBars(undefined, 12)).toEqual([])
 })

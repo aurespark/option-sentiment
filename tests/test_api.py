@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "prev" in s  # 漲跌基準（無昨收記錄時欄位為 None，前端顯示 --）
     ah = c.get("/api/adr/history").json()
     assert "rows" in ah  # ADR 折溢價歷史（無資料回空陣列）
-    assert gp["index_candles"] and gp["strike_candles"]["38900C"] and gp["balance_price"] is not None, gp
+    assert gp["index_candles"] and gp["strike_candles"]["38900C"] and "38900C" in gp["strike_profile"] and gp["balance_price"] is not None, gp
     rs = c.get("/api/research/status", params=day).json()
     assert rs["research_rows"] == 60 and rs["option_quote_rows"] == 30 * 22 and rs["skew_rows"] == 60, rs
     assert rs["fut_depth_rows"] == 60 and rs["call_bid_rows"] == 30 * 22, rs
@@ -135,6 +135,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(Path(cfg["paths"]["settings"]).read_text(encoding="utf-8"))["options"]["custom_atm"] == 39500
     run(engine, at(MON, 10, 0, 30), 1)
     assert engine.legs["wed"]["opt_key"] == (38900, 39500) and cfg["paths"]["db"].endswith("c.db")
+
+    # 價平在同一分鐘內換檔（38900 → 38950）：梯表與 IV 微笑只列最新 11 檔，不重複
+    fake_quotes(38940, quotes)
+    run(engine, at(MON, 10, 0, 40), 2)
+    assert engine.legs["wed"]["opt_key"][0] == 38950
+    for u in ("gap", "smile"):
+        lr = c.get(f"/api/volatility/{u}", params={"contract": "週三"}).json()["rows"]
+        assert [(x["offset"], x["strike"]) for x in lr] == [(i, 38950 + 50 * i) for i in range(-5, 6)], (u, lr)
 
     # 3-3 WebSocket：3 個客戶端同時連，各收 2 次；斷線後重連（1 小時穩定度要實跑）
     got = []

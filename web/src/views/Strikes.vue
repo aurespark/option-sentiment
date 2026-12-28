@@ -70,7 +70,7 @@ const option = computed(() => {
   for (const r of hist.value.rows) series[offsets.indexOf(r[iO])].data[idx.get(r[iT])] = r[iV]
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
-    legend: { type: 'scroll' },
+    legend: { type: 'scroll', top: 0 },
     grid: { left: 64, right: 24, top: 48 },
     dataZoom: [{ type: 'inside' }, {}],
     xAxis: { type: 'category', data: times.map((t) => t.slice(11, 19)) },
@@ -86,7 +86,7 @@ const balOption = computed(() => {
   const col = (n) => bal.value.rows.map((r) => r[c.indexOf(n)])
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
-    legend: {},
+    legend: { top: 0, selected: { 最小差履約價: false } },  // 跳動太大會蓋住其他線，點圖例才顯示
     grid: { left: 64, right: 24, top: 48 },
     dataZoom: [{ type: 'inside' }, {}],
     xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
@@ -108,7 +108,7 @@ const skewOption = computed(() => {
   const col = (n) => skew.value.rows.map((r) => r[c.indexOf(n)])
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
-    legend: {},
+    legend: { top: 0 },
     grid: { left: 64, right: 24, top: 48 },
     dataZoom: [{ type: 'inside' }, {}],
     xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
@@ -146,7 +146,7 @@ const spreadOption = computed(() => {
   const col = (n) => spread.value.rows.map((r) => r[c.indexOf(n)])
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => fmt(v) },
-    legend: {},
+    legend: { top: 0 },
     grid: { left: 64, right: 24, top: 48 },
     dataZoom: [{ type: 'inside' }, {}],
     xAxis: { type: 'category', data: col('time').map((t) => t.slice(11, 19)) },
@@ -192,18 +192,20 @@ const smileOption = computed(() => {
   const pct = (v) => (v == null ? null : +(v * 100).toFixed(2))
   return {
     tooltip: { trigger: 'axis' },
-    legend: { top: 0 },
-    xAxis: { type: 'category', data: rows.map((r) => r.strike), name: '履約價' },
-    yAxis: [{ type: 'value', name: 'IV %', scale: true }, { type: 'value', name: '量/OI' }],
+    legend: { type: 'scroll', top: 0, itemWidth: 14, itemGap: 8, textStyle: { fontSize: 11 } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    // 上：IV 曲線；下：量與 OI。Call 紅、Put 綠，前日與 OI 用同色系淺色
+    grid: [{ left: 48, right: 56, top: 52, bottom: '48%' }, { left: 48, right: 56, top: '66%', bottom: 24 }],
+    xAxis: [{ type: 'category', data: rows.map((r) => r.strike), axisLabel: { show: false } },
+      { type: 'category', gridIndex: 1, data: rows.map((r) => r.strike), name: '履約價' }],
+    yAxis: [{ type: 'value', name: 'IV %', scale: true }, { type: 'value', gridIndex: 1, name: '量/OI', splitNumber: 2 }],
     series: [
-      { name: 'Call IV', type: 'line', data: rows.map((r) => pct(r.call_iv)), smooth: true },
-      { name: 'Put IV', type: 'line', data: rows.map((r) => pct(r.put_iv)), smooth: true },
-      { name: 'Call IV 前日', type: 'line', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.call_iv_prev)) },
-      { name: 'Put IV 前日', type: 'line', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.put_iv_prev)) },
-      { name: 'Call 量', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.call_volume) },
-      { name: 'Put 量', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.put_volume) },
-      { name: 'Call OI', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.call_oi) },
-      { name: 'Put OI', type: 'bar', yAxisIndex: 1, data: rows.map((r) => r.put_oi) },
+      { name: 'Call IV', type: 'line', color: '#c8102e', data: rows.map((r) => pct(r.call_iv)), smooth: true },
+      { name: 'Put IV', type: 'line', color: '#0e7c4a', data: rows.map((r) => pct(r.put_iv)), smooth: true },
+      { name: 'Call IV 前日', type: 'line', color: '#e39aa6', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.call_iv_prev)) },
+      { name: 'Put IV 前日', type: 'line', color: '#8fc4aa', lineStyle: { type: 'dashed' }, data: rows.map((r) => pct(r.put_iv_prev)) },
+      ...[['Call 量', '#c8102e', 'call_volume'], ['Put 量', '#0e7c4a', 'put_volume'], ['Call OI', '#e39aa6', 'call_oi'], ['Put OI', '#8fc4aa', 'put_oi']]
+        .map(([name, color, k]) => ({ name, color, type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: rows.map((r) => r[k]) })),
     ],
   }
 })
@@ -211,24 +213,26 @@ const smileOption = computed(() => {
 
 <template>
   <div class="fit fit-strikes">
-    <section class="area-ladder" aria-labelledby="h-live">
-      <h2 id="h-live">{{ legLabel(leg) }} 判斷價平上下 5 檔<small>即時</small></h2>
-      <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇契約">
-        <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
-          <input v-model="leg" class="segmented-input" type="radio" name="leg" :value="l" />{{ legLabel(l) }}</label>
+    <section class="area-ladder pane-card" aria-labelledby="h-live">
+      <div class="panel-head">
+        <h2 id="h-live">判斷價平上下 5 檔<small>即時</small></h2>
+        <div class="segmented segmented-sm opt-switch" role="radiogroup" aria-label="選擇契約">
+          <label v-for="l in ['wed', 'fri']" :key="l" class="segmented-item">
+            <input v-model="leg" class="segmented-input" type="radio" name="leg" :value="l" />{{ legLabel(l) }}</label>
+        </div>
       </div>
       <div class="fill-scroll"><Ladder :block="judge" :title="legLabel(leg)" /></div>
     </section>
 
-    <section class="area-chart" aria-labelledby="h-bal">
-      <h2 id="h-bal">{{ legLabel(leg) }} 平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
+    <section class="area-chart pane-card" aria-labelledby="h-bal">
+      <h2 id="h-bal" class="panel-head">{{ legLabel(leg) }} 平衡價走勢<small>10 秒平均，近 2 小時</small></h2>
       <Chart v-if="balOption" :option="balOption" label="台指期、判斷價平、中位數平衡價、最小差履約價的走勢" />
       <p v-else class="empty">這段時間沒有紀錄。</p>
     </section>
 
     <!-- 右下一次只看一組，整頁才放得進一個畫面 -->
-    <section class="area-chart" aria-labelledby="h-more">
-      <h2 id="h-more">{{ legLabel(leg) }} {{ VIEWS[view] }}<small>{{ VIEW_NOTES[view] }}</small></h2>
+    <section class="area-chart pane-card" aria-labelledby="h-more">
+      <h2 id="h-more" class="panel-head">{{ legLabel(leg) }} {{ VIEWS[view] }}<small>{{ VIEW_NOTES[view] }}</small></h2>
       <div class="segmented segmented-sm" role="radiogroup" aria-label="選擇要看的走勢">
         <label v-for="(t, k) in VIEWS" :key="k" class="segmented-item"><input v-model="view" class="segmented-input" type="radio" name="view" :value="k" />{{ t }}</label>
       </div>

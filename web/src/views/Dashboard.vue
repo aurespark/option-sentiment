@@ -57,7 +57,7 @@ const dualMetrics = computed(() => [
   return { name, bars: vals.map((v, i) => ({ leg: legRows.value[i].leg, v,
     style: v == null ? { display: 'none' } : v >= 0
       ? { left: '50%', width: `${(v / max) * 48}%` } : { right: '50%', width: `${(-v / max) * 48}%` },
-    labelStyle: v == null || v >= 0 ? { left: '51%' } : { right: '51%' } })) }
+    labelStyle: v == null || v >= 0 ? { right: '51%' } : { left: '51%' } })) }
 }))
 // 右下只留兩分頁（2026-12-28 定案）：雙契約+明細合併、權值股小圓餅；期貨/權值股完整版在獨立頁
 const PANELS = { contracts: '雙契約明細', weighted: '權值股' }
@@ -133,7 +133,8 @@ const panel = ref('contracts')
 
       <aside class="readout" aria-label="價平與明細">
         <section class="card card-flat side-card" aria-labelledby="h-atm">
-          <h2 id="h-atm" class="card-title">價平設定<small>{{ legName(leg) }}・{{ atm.mode ?? '--' }}・現貨：期貨 {{ atm.weight ?? '--' }}</small></h2>
+          <h2 id="h-atm" class="card-title">價平設定</h2>
+          <p class="more-note">{{ legName(leg) }}・{{ atm.mode ?? '--' }}・現貨：期貨 {{ atm.weight ?? '--' }}</p>
           <CustomAtm :current="atm.custom" />
         </section>
 
@@ -158,23 +159,26 @@ const panel = ref('contracts')
                   </div>
                 </div>
               </div>
-              <p class="more-note">長條以中央零軸分歧，負值往左；PCR 以 1 為零軸（大於 1 往右）。</p>
             </div>
             <dl class="data-list">
               <div class="data-list-item"><dt class="data-list-term">C、P 差距最小</dt><dd class="data-list-value">{{ bal ? `${fmt(bal.closest_strike)}（差 ${signed(bal.closest_diff).text}）` : '--' }}</dd></div>
+              <div class="data-list-item"><dt class="data-list-term">價平 Call / Put</dt><dd class="data-list-value">{{ fmt(judge?.atm_call_vol) }} / {{ fmt(judge?.atm_put_vol) }}</dd></div>
+              <div class="data-list-item"><dt class="data-list-term">PC ratio 未平倉（上下5檔）</dt><dd class="data-list-value">{{ pcr.enabled ? fmt(pcr.oi?.ratio, 3) : '未啟用' }}</dd></div>
+            </dl>
+            <details>
+              <summary>更多明細</summary>
+              <dl class="data-list">
               <div class="data-list-item"><dt class="data-list-term">平衡價計入檔數</dt><dd class="data-list-value">{{ bal?.n ?? '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">開盤 Call / Put</dt><dd class="data-list-value">{{ fmt(judge?.open_call_vol) }} / {{ fmt(judge?.open_put_vol) }}</dd></div>
-              <div class="data-list-item"><dt class="data-list-term">價平 Call / Put</dt><dd class="data-list-value">{{ fmt(judge?.atm_call_vol) }} / {{ fmt(judge?.atm_put_vol) }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">有效檔數</dt><dd class="data-list-value">{{ judge ? `${judge.valid_call} / ${judge.valid_put}` : '--' }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">Skew（下2檔Put−價平Put）</dt><dd class="data-list-value" :class="signed(judge?.skew).cls">{{ signed(judge?.skew).text }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">Skew_norm（÷價平跨式）</dt><dd class="data-list-value" :class="signed(judge?.skew_norm, 3).cls">{{ signed(judge?.skew_norm, 3).text }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">C−P spread（價平Call−Put）</dt><dd class="data-list-value" :class="signed(judge?.spread_atm).cls">{{ signed(judge?.spread_atm).text }}</dd></div>
               <div class="data-list-item"><dt class="data-list-term">PC ratio 成交量（上下5檔）</dt><dd class="data-list-value">{{ pcr.enabled ? fmt(pcr.volume?.ratio, 3) : '未啟用' }}</dd></div>
-              <div class="data-list-item"><dt class="data-list-term">PC ratio 未平倉（上下5檔）</dt><dd class="data-list-value">{{ pcr.enabled ? fmt(pcr.oi?.ratio, 3) : '未啟用' }}</dd></div>
-            </dl>
-            <p class="more-note">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
-
-
+              </dl>
+              <p class="more-note">PCR 無身分拆分、只涵蓋價平上下 5 檔，只當情緒對照、不當方向訊號{{ pcr.enabled ? '' : '；啟用前先驗證 XQ 量/OI 欄位（見 config.toml）' }}。</p>
+              <p class="more-note">長條以中央零軸分歧，負值往左；PCR 以 1 為零軸（大於 1 往右）。</p>
+            </details>
             </template>
 
             <template v-else>

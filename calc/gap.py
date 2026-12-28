@@ -4,6 +4,7 @@
 shortcut: 壓力支撐強度 = OI 占比 + 量占比等權合成，未驗證（OI 無號，
 方向解讀可能反）；淨主動買待 InSize/OutSize 存表（週六），目前只有總量增量。
 """
+from datetime import datetime
 
 
 def mid(bid, ask):
@@ -48,6 +49,27 @@ def candles(rows, minutes=5):
     if cur:
         out.append(cur)
     return out
+
+
+def price_volume(rows, bins=12, max_gap=60):
+    """分價量：rows [(ts, 價, 當日累計量)] 已排序 → 由低到高 [[下緣, 上緣, 量]]。
+    累計量歸零（換盤）或中斷超過 max_gap 秒時，那筆增量不知道在哪個價位成交，不計。"""
+    trades, prev = [], None  # 價位區間只看有成交的價，離譜的寬報價不會把格子撐大
+    for ts, p, v in rows:
+        if p is None or v is None:
+            continue
+        if prev and v > prev[1] and (datetime.fromisoformat(ts) - datetime.fromisoformat(prev[0])).total_seconds() <= max_gap:
+            trades.append((p, v - prev[1]))
+        prev = (ts, v)
+    if not trades:
+        return []
+    low, high = min(t[0] for t in trades), max(t[0] for t in trades)
+    if high == low:
+        return []  # 只在單一價位成交，分不出壓力支撐
+    size, vols = (high - low) / bins, [0] * bins
+    for p, v in trades:
+        vols[min(int((p - low) / size), bins - 1)] += v
+    return [[low + i * size, low + (i + 1) * size, v] for i, v in enumerate(vols)]
 
 
 def sr_strength(rows):
