@@ -188,7 +188,15 @@ p.empty { padding: 1.2rem; background: var(--sheet); border: 1px dashed var(--ru
 .down { color: var(--put); }
 tr.down td { color: var(--call); }
 
-/* T 字報價 */
+/* T 字報價：判斷+自定合併一張長表，契約切換小分頁 */
+.opt-head { display: flex; align-items: center; gap: 1rem; }
+.opt-head h2 { margin: 0; }
+.opt-switch { width: fit-content; margin: 0; }
+.opt-switch .segmented-item { min-width: 0; padding: 0 .6rem; font-size: .8rem; }
+.tquote .tag { display: inline-block; margin-left: .35rem; padding: 0 .4rem; border-radius: 8px; font-size: .68rem; font-family: var(--text); font-weight: 700; line-height: 1.5; color: #333; }
+.tquote .tag.atm-tag { background: #b7a6f5; }
+.tquote .tag.custom-tag { background: #f2cf9a; }
+.tquote tr.custom-atm-row td { background: rgba(232, 161, 58, .12); }
 .atm, tr.atm th, tr.atm td { background: var(--atm-soft); }
 tr.atm th { background: var(--atm); }
 .tquote th.call { background: var(--call); color: #fff; border-bottom-color: var(--call); }
@@ -262,9 +270,10 @@ tr.atm th { background: var(--atm); }
   .fit-dash .side-more { min-height: 0; display: flex; flex-direction: column; }
   .fit-dash .side-scroll { flex: 1; }
 
-  /* T 字報價：兩組並排（夠寬時），各自佔滿高度 */
-  .fit-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(34rem, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 1rem; }
-  .fit-options .tquote { height: 100%; }
+  /* T 字報價：一張長表佔滿高度 */
+  .fit-options { display: flex; flex-direction: column; gap: .5rem; }
+  .fit-options > section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .fit-options .fill-scroll { flex: 1; }
 
   /* 上下 5 檔：左蝴蝶圖，右邊兩張圖上下 */
   .fit-strikes { display: grid; grid-template-columns: minmax(30rem, 1fr) minmax(0, 1.2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
