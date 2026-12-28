@@ -30,6 +30,7 @@ from calc.aggregate import agg_10s, macd_1m, pinning_stats, skew_events, skew_se
 from calc.atm import parse_weight
 from calc.common import parse_number
 from calc.contract import LEGS, resolve_contracts
+from calc.gap import butterfly, candles, iv_residual, mid, sr_strength
 from calc.iv import delta as bs_delta, implied_vol, years_to_expiry
 from calc.volatility import VolResult, balance
 from collector import merge
@@ -351,6 +352,72 @@ def create_app(cfg, src):
                          "call_volume": cv, "put_volume": pv, "call_oi": coi, "put_oi": poi})
         return {"time": minute, "futures": fut, "contract": contract,
                 "days_to_expiry": round(t * 365, 2), "rows": rows}
+
+    @app.get("/api/volatility/gap")
+    def get_gap(contract: Contract = None):
+        """履約價缺口監控（繪圖）：最新一分鐘 11 檔梯表（Bid/Ask、量增量、缺口 1A/1B、
+        壓力支撐強度未驗證）+ 加權指數與各檔權利金今日 5 分鐘 K 線 + 平衡價。
+        淨主動買待 InSize/OutSize 存表（週六），call_net/put_net 先回 None（前端顯示 --），
+        量條用最近 1 分鐘總量增量代理。空資料回一致空結構，不 500。"""
+        contract = contract or min(resolve_contracts(cfg["options"], datetime.now()).values(),
+                                   key=lambda c: c["expiry"])["contract"]
+        latest = query("SELECT MAX(ts) FROM option_quote WHERE contract=?", (contract,))[0][0]
+        if not latest:
+            return {"time": None, "contract": contract, "rows": [], "index_candles": [],
+                    "strike_candles": {}, "balance_price": None}
+        minute = latest[:16]
+        fut = query("SELECT AVG(futures) FROM research WHERE substr(ts,1,16)=?", (minute,))[0][0]
+        if fut is None:
+            r = query("SELECT futures FROM market WHERE futures IS NOT NULL AND substr(ts,1,16)<=? "
+                      "ORDER BY ts DESC LIMIT 1", (minute,))
+            fut = r[0][0] if r else None
+        t = years_to_expiry(datetime.strptime(minute, "%Y-%m-%d %H:%M"), contract)
+        prev_min = (datetime.strptime(minute, "%Y-%m-%d %H:%M") - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+        prev_vol = {(o, k): (cv, pv) for o, k, cv, pv in query(
+            "SELECT offset, strike, MAX(call_volume), MAX(put_volume) FROM option_quote "
+            "WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike", (prev_min, contract))}
+        rows = []
+        for r in query("SELECT offset, strike, AVG(call_bid), AVG(call_ask), AVG(put_bid), AVG(put_ask), "
+                       "MAX(call_volume), MAX(put_volume), AVG(call_oi), AVG(put_oi) "
+                       "FROM option_quote WHERE substr(ts,1,16)=? AND contract=? GROUP BY offset, strike ORDER BY offset",
+                       (minute, contract)):
+            offset, strike, cb, ca, pb, pa, cv, pv, coi, poi = r
+            pcv, ppv = prev_vol.get((offset, strike), (None, None))
+            rows.append({"offset": offset, "strike": strike, "call_bid": cb, "call_ask": ca,
+                         "put_bid": pb, "put_ask": pa, "call_volume": cv, "put_volume": pv,
+                         "call_oi": coi, "put_oi": poi,
+                         "call_vol_delta": cv - pcv if cv is not None and pcv is not None else None,
+                         "put_vol_delta": pv - ppv if pv is not None and ppv is not None else None,
+                         "call_net": None, "put_net": None,  # 待 InSize/OutSize 存表
+                         "call_iv": implied_vol(mid(cb, ca), fut, strike, t, True),
+                         "put_iv": implied_vol(mid(pb, pa), fut, strike, t, False)})
+        for key, vals in [("call_bfly", butterfly([mid(r["call_bid"], r["call_ask"]) for r in rows])),
+                          ("put_bfly", butterfly([mid(r["put_bid"], r["put_ask"]) for r in rows])),
+                          ("call_iv_resid", iv_residual([r["call_iv"] for r in rows])),
+                          ("put_iv_resid", iv_residual([r["put_iv"] for r in rows]))]:
+            for r, v in zip(rows, vals):
+                r[key] = v
+        for r, (typ, strength) in zip(rows, sr_strength(rows)):
+            r["sr_type"], r["sr_strength"] = typ, strength
+        day = minute[:10] + " 08:00"
+        index_candles = candles(query("SELECT ts, spot FROM market WHERE ts>=? AND spot IS NOT NULL ORDER BY ts",
+                                      (day,)))
+        strike_candles = {}
+        strikes = [r["strike"] for r in rows]
+        if strikes:
+            marks = ",".join("?" * len(strikes))
+            per = {}
+            for ts, strike, cb, ca, pb, pa in query(
+                    f"SELECT ts, strike, call_bid, call_ask, put_bid, put_ask FROM option_quote "
+                    f"WHERE ts>=? AND contract=? AND strike IN ({marks}) ORDER BY ts", (day, contract, *strikes)):
+                per.setdefault(f"{int(strike)}C", []).append((ts, mid(cb, ca)))
+                per.setdefault(f"{int(strike)}P", []).append((ts, mid(pb, pa)))
+            strike_candles = {k: candles(v) for k, v in per.items()}
+        bal = query("SELECT balance_price FROM research WHERE contract=? AND balance_price IS NOT NULL "
+                    "ORDER BY ts DESC LIMIT 1", (contract,))
+        return {"time": minute, "contract": contract, "futures": fut, "rows": rows,
+                "index_candles": index_candles, "strike_candles": strike_candles,
+                "balance_price": bal[0][0] if bal else None}
 
     @app.get("/api/volatility/spread")
     def get_spread(start: Start = None, end: End = None, contract: Contract = None):

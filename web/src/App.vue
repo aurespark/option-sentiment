@@ -11,6 +11,7 @@ import TableIcon from '@master/icons-vue/native/16/soft/table'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { liveState } from './format.js'
 import Dashboard from './views/Dashboard.vue'
+import Gap from './views/Gap.vue'
 import History from './views/History.vue'
 import LogView from './views/LogView.vue'
 import Options from './views/Options.vue'
@@ -18,7 +19,7 @@ import Settings from './views/Settings.vue'
 import Strikes from './views/Strikes.vue'
 
 // [名稱, 圖示, 頁面]；收合時只顯示圖示
-const TABS = { Dashboard: ['總覽', DashboardIcon, Dashboard], Options: ['T 字報價', TableIcon, Options], Strikes: ['上下 5 檔', ChartBarIcon, Strikes],
+const TABS = { Dashboard: ['總覽', DashboardIcon, Dashboard], Options: ['T 字報價', TableIcon, Options], Strikes: ['上下 5 檔', ChartBarIcon, Strikes], Gap: ['缺口監控', ChartBarIcon, Gap],
   History: ['波動 / 權值股走勢', ChartLineIcon, History], Settings: ['設定', SettingsIcon, Settings], Log: ['Log', FileTextIcon, LogView] }
 const tab = ref('Dashboard')
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') === '1')

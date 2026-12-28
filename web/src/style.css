@@ -241,6 +241,9 @@ tr.atm th { background: var(--atm); }
   .fit-strikes .area-ladder { grid-row: 1 / 3; }
   /* Skew/spread 下面有事件表：右下拿多一點高度，表格自己捲，圖才不會被擠扁 */
   .fit-strikes:has(.research-table) { grid-template-rows: minmax(0, .6fr) minmax(0, 1.4fr); }
+  /* 缺口監控：左梯表，右邊指數 K 線與各檔 K 線上下 */
+  .fit-gap { display: grid; grid-template-columns: minmax(30rem, 1fr) minmax(0, 1.2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+  .fit-gap .area-ladder { grid-row: 1 / 3; }
   .fit-strikes .research-table { flex: none; max-height: 35%; overflow: auto; }
 
   /* 走勢：左兩張圖上下，右邊訊號表 */
@@ -283,3 +286,13 @@ tr.atm th { background: var(--atm); }
   .ladder td, .ladder th { padding-inline: .35rem; }
   .fit-strikes { grid-template-columns: minmax(29rem, 1fr) minmax(0, 1fr); }
 }
+
+/* 缺口監控梯表 */
+.gap-cell { cursor: pointer; }
+.gap-atm { font-weight: 700; }
+.gap-hot { outline: 2px solid #c8102e; outline-offset: -2px; }
+.gap-net { color: var(--muted, #667); margin-left: .5rem; font-size: .85em; }
+.gap-bar { position: relative; display: block; height: 1rem; margin-top: .2rem; background: rgba(127,127,127,.15); border-radius: 3px; }
+.gap-bar i { position: absolute; left: 0; top: 0; height: 100%; border-radius: 3px; opacity: .85; }
+.gap-bar b { position: absolute; right: .3rem; top: 0; font-size: .8em; line-height: 1rem; }
+.gap-resid { display: block; font-weight: 400; font-size: .8em; color: var(--muted, #667); }
