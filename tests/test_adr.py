@@ -1,5 +1,12 @@
 """python -m tests.test_adr（不需網路）。ADR 換算公式、Investing 解析、抓取失敗沿用前值。"""
-from fetchers.adr import AdrFetcher, convert, parse_price
+from fetchers.adr import AdrFetcher, choose_ref, convert, parse_price
+
+# 基準選擇（均定案）：09:00–13:30 用現貨；無現貨或非該時段用台積電期貨
+assert choose_ref(2140, 2153, True) == (2140, "現貨")
+assert choose_ref(None, 2153, True) == (2153, "期貨")
+assert choose_ref(2140, 2153, False) == (2153, "期貨")
+assert choose_ref(2140, None, False) == (2140, "現貨")  # 期貨無值退回殘值
+assert choose_ref(None, None, False) == (None, None)
 
 # 公式（均定案）：換算價=ADR×匯率÷5；折溢價=(換算−2330)/2330；推估=溢價×權重×指數
 r = convert(348.11, 33.043, 2120, 37870.34, 0.44)  # 2026-12-24 實際值：溢價 8.52%

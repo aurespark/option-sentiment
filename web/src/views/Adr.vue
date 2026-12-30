@@ -40,7 +40,7 @@ const chart = computed(() => ({
       <span class="adr-focus-title">台積電 ADR</span>
       <span class="adr-focus-main"><small>溢價變化（vs 台股收盤基準）</small><b>{{ pp(adr.adr_premium_change) }}</b><em>{{ dir.word }}</em></span>
       <span class="adr-focus-main"><small>約影響台指</small><b>{{ signed(adr.adr_delta_points, 0).text }} 點</b></span>
-      <span class="adr-focus-aux">絕對折溢價 {{ pct(adr.adr_premium) }}（含結構溢價）・基準溢價 {{ pct(adr.adr_base_premium) }}</span>
+      <span class="adr-focus-aux">絕對折溢價 {{ pct(adr.adr_premium) }}（含結構溢價）・基準溢價 {{ pct(adr.adr_base_premium) }}{{ adr.adr_ref_source ? `・換算基準：台積電${adr.adr_ref_source} ${fmt(adr.adr_ref)}` : '' }}</span>
     </section>
 
     <section class="adr-aux-grid" aria-label="ADR 輔助數字">

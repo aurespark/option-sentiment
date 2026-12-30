@@ -164,9 +164,13 @@ class Engine:
     def _update_adr(self, now):
         """ADR 換算快照（給 Dashboard 與 research 存表）：抓取值來自背景 AdrFetcher，
         這裡只做換算、不上網。台積電現股夜盤為收盤殘值，溢價以此為基準。"""
-        from fetchers.adr import convert
+        from fetchers.adr import choose_ref, convert
         raw = self.adr_source.get() if self.adr_source else {}
         spot = parse_number(self.q.get(SPOT)) or self.store.latest_daily("spot_close", now.date())
+        # 溢價基準：09:00–13:30 台積電現貨；無數字或非該時段改台積電期貨（均定案，畫面標來源）
+        ref, ref_source = choose_ref(parse_number(self.q.get("2330.TW-Price")),
+                                     tsmc_futures_value(self.q, now, self.cfg["futures"]["near"]),
+                                     in_weighted_window(now.time()))
         # 漲跌基準：加權/台積電用昨收；期貨日盤用昨收、夜盤用當日日盤收盤（13:45 記錄）
         before = now.date() - timedelta(days=1)
         night = now.time() >= time(15) or now.time() < time(8, 45)
@@ -179,9 +183,10 @@ class Engine:
         # ADR 基準溢價：最近一次台股收盤（13:45）記錄的對應溢價
         base = self.store.latest_daily("adr_base_premium", now.date())
         self.latest["adr"] = {**convert(raw.get("adr_usd"), raw.get("usd_twd"),
-                                         parse_number(self.q.get("2330.TW-Price")), spot,
+                                         ref, spot,
                                          float(self.cfg.get("adr", {}).get("weight", 0.44)),
                                          base_premium=base),
+                              "adr_ref": ref, "adr_ref_source": ref_source,
                               "ts": raw.get("ts")}
 
     def _volatility(self, now):

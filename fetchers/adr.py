@@ -49,6 +49,17 @@ def fetch_html(url, timeout=10):
         return r.read().decode("utf-8", errors="replace")
 
 
+def choose_ref(tsmc_spot, tsmc_fut, in_day_window):
+    """溢價換算基準（均 2026-12-30 定案）：09:00–13:30 用台積電現貨；
+    現貨無數字或非該時段改用台積電期貨。期貨也無值才退回現貨殘值。
+    回傳 (價格, 來源)；都無值 (None, None)。"""
+    if in_day_window and tsmc_spot:
+        return tsmc_spot, "現貨"
+    if tsmc_fut:
+        return tsmc_fut, "期貨"
+    return (tsmc_spot, "現貨") if tsmc_spot else (None, None)
+
+
 def convert(adr_usd, usd_twd, tsmc_spot, index, weight=0.44, base_premium=None):
     """換算結果 dict；任一必要值缺失回 None 欄位，不假裝有值。
     base_premium：台股收盤時對應溢價（基準），溢價變化與增量點數以此為準。"""

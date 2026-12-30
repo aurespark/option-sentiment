@@ -82,7 +82,7 @@ const panel = ref('contracts')
     </section>
 
     <!-- ADR 已分出獨立頁，總覽只留一行小字 -->
-    <p class="adr-line">台積電 ADR 溢價變化 {{ pp(adr.adr_premium_change) }}・約影響台指 {{ signed(adr.adr_delta_points, 0).text }} 點
+    <p class="adr-line">台積電 ADR 溢價變化 {{ pp(adr.adr_premium_change) }}・約影響台指 {{ signed(adr.adr_delta_points, 0).text }} 點{{ adr.adr_ref_source ? `（基準：台積電${adr.adr_ref_source}）` : '' }}
       <button type="button" class="btn btn-quiet btn-sm" @click="emit('go', 'Adr')">看 ADR 頁</button></p>
 
     <div v-if="errors.length" class="alert alert-danger" role="alert">
