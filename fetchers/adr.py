@@ -1,9 +1,9 @@
-"""台積電 ADR（TSM）換算（對應 v6.1 modAdr：抓 Investing 報價換算台股價）。
+"""台積電 ADR（TSM）換算（對應 v6.1 modAdr：抓 Yahoo 報價換算台股價）。
 
 XQ DDE 官方文件明寫「不提供海外資訊輸出」（代碼表雖列 .US 美國個股，
-中信版 XQCTS 未實機驗證有值），所以照 Excel 原作法抓 Investing。
+中信版 XQCTS 未實機驗證有值），Investing 2026-12-30 實測回 403 擋抓取，改抓 Yahoo chart API（含盤前盤後）。
 抓取在背景執行緒、60 秒一次節制頻率；抓不到沿用前值並寫 log，不崩 collector。
-匯率同抓 Investing USD/TWD，抓不到用 config [adr] usd_twd 預設值。
+匯率同抓 Yahoo TWD=X，抓不到用 config [adr] usd_twd 預設值。
 公式（均定案）：
   換算價 = ADR(USD) × USD/TWD ÷ 5（1 ADR = 5 股台積電）
   折溢價率 = (換算價 − 2330 收盤) / 2330 收盤（含長期結構溢價，不可直接當隔日漲幅；
@@ -14,12 +14,13 @@ XQ DDE 官方文件明寫「不提供海外資訊輸出」（代碼表雖列 .US
 匯率敏感度：匯率升貶 1% 使換算價同向變動 1%（fx_sensitivity_twd = 換算價 × 1%），
 指數點數敏感度 = 權重 × (換算價×1% / 2330) × 加權指數，可拆匯率貢獻與 ADR 本身漲跌。
 """
+import json
 import re
 import threading
 import urllib.request
 
-ADR_URL = "https://www.investing.com/equities/taiwan-semiconductor-manufacturing-co"
-FX_URL = "https://www.investing.com/currencies/usd-twd"
+ADR_URL = "https://query1.finance.yahoo.com/v8/finance/chart/TSM?interval=1m&range=1d&includePrePost=true"
+FX_URL = "https://query1.finance.yahoo.com/v8/finance/chart/TWD=X?interval=1m&range=1d"
 # Investing 頁面價格標記（改版時改這裡）：data-test="instrument-price-last" 或 JSON-LD "price"
 PRICE_RES = (
     re.compile(r'data-test="instrument-price-last"[^>]*>([\d,]+(?:\.\d+)?)<'),
@@ -28,7 +29,17 @@ PRICE_RES = (
 
 
 def parse_price(page):
-    """從 Investing 頁面 HTML 解析最新價；解析不到回 None（不猜）。"""
+    """解析最新價：Yahoo chart JSON 取最後一筆 close（含盤前盤後），
+    退回 meta.regularMarketPrice；Investing HTML 標記保留相容。解析不到回 None。"""
+    try:
+        result = json.loads(page)["chart"]["result"][0]
+        closes = [c for c in result["indicators"]["quote"][0]["close"] if c]
+        if closes:
+            return float(closes[-1])
+        v = result["meta"].get("regularMarketPrice")
+        return float(v) if v else None
+    except Exception:
+        pass
     for rx in PRICE_RES:
         m = rx.search(page or "")
         if m:
@@ -45,7 +56,7 @@ def fetch_html(url, timeout=10):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         if r.status != 200:
-            raise OSError(f"Investing 回應 {r.status}：{url}")
+            raise OSError(f"ADR 來源回應 {r.status}：{url}")
         return r.read().decode("utf-8", errors="replace")
 
 
@@ -111,7 +122,7 @@ class AdrFetcher:
             adr = parse_price(self.fetch(self.adr_url))
             fx = parse_price(self.fetch(self.fx_url)) or self.fx_fallback
             if adr is None:
-                raise ValueError("Investing ADR 頁面解析不到價格（可能改版）")
+                raise ValueError("ADR 來源解析不到價格（可能改版）")
             from datetime import datetime
             self._value = {"adr_usd": adr, "usd_twd": fx, "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
             if self._error:

@@ -1,4 +1,4 @@
-"""python -m tests.test_adr（不需網路）。ADR 換算公式、Investing 解析、抓取失敗沿用前值。"""
+"""python -m tests.test_adr（不需網路）。ADR 換算公式、Yahoo/Investing 解析、抓取失敗沿用前值。"""
 from fetchers.adr import AdrFetcher, choose_ref, convert, parse_price
 
 # 基準選擇（均定案）：09:00–13:30 用現貨；無現貨或非該時段用台積電期貨
@@ -32,6 +32,11 @@ assert convert(348.11, 33.043, 2120, None)["adr_index_points"] is None
 assert parse_price('<span data-test="instrument-price-last">348.11</span>') == 348.11
 assert parse_price('{"price":"33.043"}') == 33.043
 assert parse_price('<html>改版了</html>') is None and parse_price("") is None
+# Yahoo chart JSON：取最後一筆 close（含盤前），無 close 退回 regularMarketPrice
+assert parse_price('{"chart":{"result":[{"meta":{"regularMarketPrice":342.59},'
+                   '"indicators":{"quote":[{"close":[342.59,null,349.76]}]}}]}}') == 349.76
+assert parse_price('{"chart":{"result":[{"meta":{"regularMarketPrice":33.079},'
+                   '"indicators":{"quote":[{"close":[null]}]}}]}}') == 33.079
 
 # 抓取：成功更新、失敗沿用前值並 log、匯率抓不到用 config 預設
 logs = []
