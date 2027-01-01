@@ -3,10 +3,11 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from calc.aggregate import agg_10s, macd_1m
+from calc.aggregate import agg_10s, is_expiry_proxy, macd_1m, pinning_stats, skew_events, skew_series, spread_stats
 from calc.atm import is_friday_contract, option_symbol, parse_weight, should_use_spot, strike_ladder, target_price
 from calc.common import parse_number, round_to_strike
-from calc.volatility import VolResult, apply_opening, balance, calc_block, call_vol, put_vol
+from calc.volatility import (VolResult, apply_opening, balance, calc_block, call_vol, pc_ratio, put_vol,
+                             skew, skew_norm, spread_atm)
 from calc.weighted import stock_flow, totals
 
 FIX = Path(__file__).parent / "fixtures"
@@ -71,6 +72,7 @@ for contract, now, want in cases:
     got = target_price(contract, S, F, W, now)
     assert close(got[0], want[0]) and got[1:] == want[1:], (contract, now, got, want)
 assert target_price("週三", "--", F, W, at(MON, 10))[1] == "目前權重"  # 現貨失效 → 回權重表
+assert target_price("週三", 0, F, W, at(TUE, 8, 50))[0] == F  # 08:45 現貨未開：全用期貨，不可只算權重比例
 blank = {"wed": {"am": [""] * 5, "pm": [""] * 5}}
 assert target_price("週三", S, F, blank, at(THU, 10))[0] == S  # 權重無效：日盤備援用現貨
 assert target_price("週三", S, F, blank, at(THU, 21))[0] == F  # 夜盤備援用期貨
@@ -102,7 +104,8 @@ assert (r4.call_adv, r4.put_adv, r4.adv_diff) == (2, -1, 3), r4
 assert snap4[2] == [5, 7, 55, 57]  # 無效值保留上一秒
 # 每檔明細：offset 以價平為 0，加總等於區塊值，無效檔為 None
 assert [d["offset"] for d in r4.strikes] == [-1, 0, 1]
-assert r4.strikes[2] == {"offset": 1, "strike": 200, "call_vol": None, "put_vol": 6, "call_adv": 0.0, "put_adv": 0}
+assert r4.strikes[2] == {"offset": 1, "strike": 200, "call_vol": None, "put_vol": 6, "call_adv": 0.0, "put_adv": 0,
+                         "call_bid": None, "call_ask": 7, "put_bid": 55, "put_ask": 57}
 assert sum(d["call_adv"] for d in r4.strikes) == r4.call_adv and sum(d["call_vol"] or 0 for d in r4.strikes) == r4.call_vol
 
 # 平衡價：22:16 實測數字（價平 38800），中位數 +10 → 38810 → 38800；最小差有 6 檔同為 10，取離價平近、再取低的 38750
@@ -118,6 +121,66 @@ b = balance(vr(100, [(50, 30, 5), (100, 30, 5), (150, 20, 25)]), 50)
 assert (b["closest_strike"], b["price"], b["strike"]) == (150, 125, 150), b
 assert balance(vr(100, [(100, 30, 30)]), 50)["closest_strike"] == 100
 assert balance(vr(100, [(100, None, 5)]), 50) is None and balance(VolResult("x"), 50) is None
+
+# Skew（點數版）：價平下 2 檔 Put − 價平 Put；用上面 live 實測數字 1150 − 1180 = -30
+assert skew(live) == -30
+assert skew(vr(100, [(100, 30, 30)])) is None  # 缺 -2 檔
+assert skew(vr(100, [(0, 30, None), (50, 30, 5), (100, 30, 30)])) is None  # -2 檔無效
+
+# Δskew 事件分組：每分鐘一列。需求組：09:30 skew 跳 +15、期貨不動，10:00 跳回（反轉）
+t0 = at(MON, 9)
+rows = [(t0 + timedelta(minutes=i), -15.0 if 30 <= i < 60 else -30.0, 39000.0) for i in range(181)]
+assert skew_series(rows)[30][2] == 15.0 and skew_series(rows)[10][2] is None  # 還沒有 15 分鐘前
+st = skew_events(rows)
+assert st["groups"]["demand"]["n"] == 2 and st["groups"]["info"]["n"] == 0
+assert st["groups"]["demand"]["h30"]["reversal_rate"] == 0.5  # 上跳後 30 分反轉、下跳後維持
+# 資訊組：skew 跳 +15 同期貨跌 50，之後期貨再跌 30 → 命中、skew 不反轉
+rows = [(t0 + timedelta(minutes=i), -15.0 if i >= 30 else -30.0,
+         39000.0 - (50 if i >= 30 else 0) - (30 if i >= 60 else 0)) for i in range(181)]
+st = skew_events(rows)
+assert st["groups"]["info"]["n"] == 1 and st["groups"]["demand"]["n"] == 0
+assert st["groups"]["info"]["h30"] == {"n": 1, "reversal_rate": 0.0, "fut_hit_rate": 1.0, "fut_avg_pts": 30.0}
+# 小變化不算事件；缺資料不爆
+assert skew_events([(t0 + timedelta(minutes=i), -30.0 + (i % 3), None) for i in range(181)])["groups"]["demand"]["n"] == 0
+assert skew_events([])["groups"]["other"]["h60"]["reversal_rate"] is None
+
+# C−P spread_atm / skew_norm：用上面 live 數字，價平 Call 1210 − Put 1180 = +30；
+# skew_norm = -30 / (1210+1180)；缺值或跨式 <= 0 回 None（分母不可跨零）
+assert spread_atm(live) == 30
+assert close(skew_norm(live), -30 / 2390)
+assert spread_atm(vr(100, [(100, None, 30)])) is None and spread_atm(VolResult("x")) is None
+assert skew_norm(vr(100, [(0, 30, 5), (50, 30, 5), (100, 0, 0)])) is None  # 跨式 = 0
+assert skew_norm(vr(100, [(100, 30, 30)])) is None  # 缺 -2 檔，skew 本身算不出來
+
+# PC ratio：只計有值的檔；Call 合計 0 或任一邊全缺回 None
+assert pc_ratio([100, 50, None], [200, 100]) == {"ratio": 2.0, "call": 150, "put": 300, "n_call": 2, "n_put": 2}
+assert pc_ratio([0, 0], [10])["ratio"] is None and pc_ratio([], [10])["ratio"] is None
+assert pc_ratio([10], [0])["ratio"] == 0.0
+
+# spread 驗證：spread 恆正、期貨持續上漲 → 方向命中 100%；|spread| 門檻用分位數
+t0 = at(MON, 9)
+rows = [(t0 + timedelta(minutes=15 * i), float(i % 10 + 1), 39000.0 + 15 * i) for i in range(40)]
+st = spread_stats(rows)
+assert st["threshold"] == 9.0 and st["groups"]["pos"]["n"] == 40 and st["groups"]["neg"]["n"] == 0
+assert st["groups"]["extreme"]["n"] == 8 and st["groups"]["middle"]["n"] == 12
+assert st["groups"]["pos"]["h30"]["fut_hit_rate"] == 1.0 and st["groups"]["extreme"]["h30"]["avg_range"] > 0
+assert spread_stats([]) == {"threshold": None, "groups": {}}
+assert spread_stats([(t0, None, 39000.0)])["threshold"] is None
+
+# pinning：到期 proxy 星期×契約；到期日現貨貼履約價（dist 小）、非到期日 dist 大
+assert is_expiry_proxy("週三", WED) and not is_expiry_proxy("週三", THU)
+assert is_expiry_proxy("週五", FRI) and not is_expiry_proxy("週五", WED)
+rows = []
+for day, contract, spot in [(WED, "週三", 39002.0), (THU, "週三", 39024.0)]:
+    for i in range(121):  # 09:00 起每分鐘，期貨固定 39000、平衡價 39010（距離 10 點箱）
+        rows.append((at(day, 9) + timedelta(minutes=i), contract, spot, 39000.0 + (10 if i >= 30 else 0), 39010.0))
+pn = pinning_stats(rows)
+assert pn["dist"]["expiry"]["mean"] == 2.0 and pn["dist"]["expiry"]["share_le5"] == 1.0
+assert pn["dist"]["non_expiry"]["mean"] == 24.0 and pn["dist"]["non_expiry"]["share_le10"] == 0.0
+assert pn["balance"]["expiry"]["0-25"]["h30"]["hit_rate"] == 1.0  # 30 分內期貨碰到平衡價
+assert pn["balance"]["expiry"]["100+"]["n"] == 0 and pn["balance"]["expiry"]["100+"]["h30"]["hit_rate"] is None
+# 夜盤現貨是舊值，不計入距離分布
+assert pinning_stats([(at(WED, 20), "週三", 39000.0, 39000.0, 39000.0)])["dist"]["expiry"]["n"] == 0
 
 # 1-11、1-12 開盤基準：同一日曆日只鎖一次
 def block(c, p):

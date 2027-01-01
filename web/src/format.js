@@ -5,6 +5,10 @@ export function fmt(v, digits = 2) {
   return Number(v).toLocaleString('en-US', { maximumFractionDigits: digits })
 }
 
+/** 固定小數位，直欄才對得齊（選擇權報價最小跳動 0.1）。 */
+export const fixed = (v, digits = 1) => (v == null || Number.isNaN(v) ? '--'
+  : Number(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }))
+
 /** 有方向的數值：{ text, cls }。台灣慣例紅漲綠跌。 */
 export function signed(v, digits = 2) {
   if (v == null || Number.isNaN(v)) return { text: '--', cls: '' }
@@ -24,6 +28,36 @@ export function session(iso) {
   const h = Number(iso.slice(11, 13))
   return h >= 15 || h < 8 ? 'night' : 'day'
 }
+
+/** 缺口監控要框的格子：{ [履約價]: { call_qty, call_iv, put_qty, put_iv } }，全表最多 limit 格。
+ *  量：1 分鐘增量 ≥ 10 口、≥ 中位數 3 倍、≥ 最高的 80%；IV：|殘差| ≥ 0.02。依超出門檻的倍數排名。
+ *  shortcut: 門檻只抽樣 2026-12-28 一天的資料，累積更多交易日後要重新校正。 */
+export function hotCells(rows, limit = 3) {
+  const cells = rows.flatMap((r) => ['call', 'put'].map((side) => ({ strike: r.strike, side,
+    qty: r[`${side}_vol_delta`], iv: r[`${side}_iv_resid`] })))
+  const qtys = cells.map((c) => c.qty).filter((v) => v != null).sort((a, b) => a - b)
+  const minQty = Math.max(10, 3 * (qtys[Math.floor(qtys.length / 2)] ?? 0), 0.8 * (qtys.at(-1) ?? 0))
+  const out = {}
+  cells.flatMap((c) => [{ ...c, key: `${c.side}_qty`, score: (c.qty ?? 0) / minQty },
+    { ...c, key: `${c.side}_iv`, score: Math.abs(c.iv ?? 0) / 0.02 }])
+    .filter((c) => c.score >= 1).sort((a, b) => b.score - a.score).slice(0, limit)
+    .forEach((c) => { (out[c.strike] ??= {})[c.key] = true })
+  return out
+}
+
+/** 某類（壓力／支撐）強度最高的 n 檔。 */
+export const strongest = (rows, type, n = 2) => rows.filter((r) => r.sr_type === type && r.sr_strength > 0.15)
+  .sort((a, b) => b.sr_strength - a.sr_strength).slice(0, n)
+
+/** 分價量柱上色：[[下緣, 上緣, 量]] → [{ low, high, value, type, main }]。
+ *  含現價的格子為現價，以上壓力、以下支撐；main = 現價格，以及壓力／支撐各自量最大的一格。 */
+export function priceBars(profile, last) {
+  const bars = (profile ?? []).filter((b) => b[2] > 0)
+    .map(([low, high, value]) => ({ low, high, value, type: low > last ? '壓力' : high < last ? '支撐' : '現價' }))
+  return markMain(bars)
+}
+export const markMain = (bars) => bars.map((b) => ({ ...b,
+  main: b.value === Math.max(...bars.filter((x) => x.type === b.type).map((x) => x.value)) }))
 
 export const STALE_SECONDS = 10
 

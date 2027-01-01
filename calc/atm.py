@@ -73,6 +73,11 @@ def target_price(contract, spot, futures, weights, now):
         text, mode = table["pm"][_day_index(prev)], "前一日下午權重"
 
     sw, fw = parse_weight(text)
+    # 08:45-09:00 現貨未開（spot=0）時權重含現貨會把目標價拉低（例 70:30 → 只剩期貨 30%），缺一邊就全用另一邊
+    if spot <= 0 and futures > 0:
+        sw, fw = 0.0, 1.0
+    elif futures <= 0 and spot > 0:
+        sw, fw = 1.0, 0.0
     price = spot * sw + futures * fw
     if (sw == 0 and fw == 0) or price <= 0:
         price = fallback_price(spot, futures, now)  # VBA 在這裡不改模式文字，照搬
