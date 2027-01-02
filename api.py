@@ -138,6 +138,7 @@ def snapshot(cfg, src):
     for leg in LEGS:
         ll = legs_latest.get(leg) or {}
         legs[leg] = {"info": ll.get("info"), "atm": ll.get("atm"),
+                     "settlement_tail": bool(ll.get("settlement_tail")),
                      "volatility": [asdict(r) for r in ll["volatility"]] if ll.get("volatility") else None,
                      "pcr": ll.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
                      "options": leg_options(leg)}
@@ -161,6 +162,7 @@ def snapshot(cfg, src):
         "contracts": latest.get("contracts") or {"auto": bool(cfg["options"].get("auto", True)),
                                                   **resolve_contracts(cfg["options"], datetime.now())},
         "legs": legs, "primary": primary,
+        "settlement_tail": bool(latest.get("settlement_tail")),  # 結算日 13:00–13:45 Call 降權、Put 優先
         "volatility": [asdict(r) for r in vol] if vol else None,
         "pcr": latest.get("pcr") or {"enabled": bool(cfg.get("research", {}).get("pcr_enabled", False))},
         "weighted": dict(zip(("total_vol", "instant_vol", "amount", "buy", "sell", "diff"), w)) if w else None,

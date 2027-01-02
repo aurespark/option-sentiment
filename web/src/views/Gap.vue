@@ -110,6 +110,7 @@ const pickedOption = computed(() => {
         </div>
       </div>
       <div v-if="error" class="alert alert-danger" role="alert"><div class="alert-body"><p class="alert-title">{{ error }}</p><p class="alert-description">每 10 秒自動重試</p></div><button type="button" class="btn btn-xs" @click="load">立即重試</button></div>
+      <p v-if="snap?.legs?.[leg]?.settlement_tail" class="more-note" role="note">結算日尾盤 13:00–13:45：Call 內外盤可能含 ETF 轉倉雜訊，Call 訊號降權、Put 優先判讀。</p>
       <div v-if="rows.length" class="fill-scroll">
         <Ladder :rows="rows" :balance="gap?.balance" :title="legLabel(leg)" clickable
                 @pick="picked = $event" />

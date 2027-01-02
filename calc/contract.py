@@ -124,3 +124,9 @@ def is_expiry_day(contract, d):
     return any((d - timedelta(days=i)).weekday() == weekday
                and next_trading_day(d - timedelta(days=i)) == d
                for i in range(11))  # 春節長假順延最多約 10 天
+
+
+def settlement_tail(now, expiry):
+    """結算日尾盤 13:00–13:45（expiry 為實際結算日 iso 字串，含假日順延）。
+    2026-12-29 均定案：此時段 Call 內外盤可能含 ETF 轉倉雜訊，訊號降權、Put 優先。"""
+    return expiry == now.date().isoformat() and time(13) <= now.time() < ROLL_TIME

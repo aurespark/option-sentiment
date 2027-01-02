@@ -8,11 +8,12 @@ from datetime import time, timedelta
 from pathlib import Path
 
 from calc.atm import option_symbol, strike_ladder, target_price
-from calc.contract import LEGS, in_session, is_trading_day, resolve_contracts
+from calc.contract import LEGS, in_session, is_trading_day, resolve_contracts, settlement_tail
 from calc.common import parse_number, round_to_strike
 from calc.volatility import apply_opening, balance, calc_block, pc_ratio, skew, skew_norm, spread_atm
 from calc.weighted import totals
 from compare import compare_file, ok, summary
+from push import Pusher, build_payload
 
 SPOT = "TSE.TW-Price"
 FUT_ROOTS = ("FITX", "FIMTX", "FITM", "FITE", "FITF", "FICDF", "FIQFF")
@@ -61,6 +62,7 @@ class Engine:
         self.store, self.q, self.subscribe, self.fetch_top = store, quotes, subscribe, fetch_top
         self.adr_source = adr_source  # AdrFetcher（背景抓 Investing）；None = 不抓（重播/測試）
         self._flow_state = None  # 內外盤有無值狀態，log 只記變化
+        self.pusher = None  # 原始數字推送端，reconfigure 依 config 建立（預設關）
         self.done = set()
         self.errors = {}
         self.seq_date, self.seq = None, 0
@@ -78,6 +80,7 @@ class Engine:
         self.csv_dir = Path(cfg["paths"]["csv_dir"])
         self.export_dir = Path(cfg["paths"].get("export_dir") or self.csv_dir.parent / "export")
         self.pcr_enabled = bool(cfg.get("research", {}).get("pcr_enabled", False))
+        self.pusher = Pusher(cfg)
         for st in self.legs.values():  # 下一秒重掛選擇權，舊報價不要留著誤用
             for item in st["items"]:
                 self.q.pop(item, None)
@@ -144,6 +147,16 @@ class Engine:
             self._guard("volatility", self._volatility, now)
         if in_weighted_window(now.time()) and is_trading_day(now.date()):
             self._guard("weighted", self._weighted, now)
+        if self.pusher and self.pusher.enabled and self.latest.get("legs"):
+            self.pusher.maybe_send(now, lambda: build_payload(
+                self.latest, parse_number(self.q.get(SPOT)),
+                parse_number(self.q.get(self.fut_item)),
+                parse_number(self.q.get("2330.TW-Price")),
+                tsmc_futures_value(self.q, now, self.cfg["futures"]["near"])))
+            log = getattr(self.pusher, "pending_log", None)
+            if log:
+                self.pusher.pending_log = None
+                self.store.log("push", log[0], log[1], now)
         self.store.commit()
 
     def _guard(self, module, fn, now):
@@ -293,7 +306,7 @@ class Engine:
                                         tsmc_spot=parse_number(self.q.get("2330.TW-Price")),
                                         tsmc_fut=tsmc_futures_value(self.q, now, self.cfg["futures"]["near"]),
                                         adr=self.latest.get("adr"))
-            legs_latest[leg] = {"info": info,
+            legs_latest[leg] = {"info": info, "settlement_tail": settlement_tail(now, info["expiry"]),
                                 "atm": dict(price=price, mode=mode, weight=wtext, judge=judge, custom=custom),
                                 "volatility": (judge_r, custom_r),
                                 "pcr": {"enabled": self.pcr_enabled, **(pcr or {})}}
@@ -302,6 +315,7 @@ class Engine:
         # market 每秒一列：target 用最近到期 leg 的目標價（research 各 leg 有自己的 target）
         self.store.add_market(now, spot_v, fut_v, legs_latest[primary]["atm"]["price"])
         self.latest.update(time=now, legs=legs_latest, primary=primary,
+                           settlement_tail=legs_latest[primary]["settlement_tail"],
                            atm=legs_latest[primary]["atm"],
                            volatility=legs_latest[primary]["volatility"],
                            pcr=legs_latest[primary]["pcr"])

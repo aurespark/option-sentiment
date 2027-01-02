@@ -63,6 +63,15 @@ csv_dir = "data/csv"
 export_dir = "data/export"   # 每日研究資料 zip（research-YYYY-MM-DD.zip），上傳給 Lotus 離線分析用
 settings = "data/settings.json"   # 網頁上改的設定，覆蓋本檔
 
+[push]
+# 原始數字每秒推送（2026-12-29 定案：推到台股監控空間顯示，不經 LLM）。
+# 預設關閉；url/token 只放 config.local.toml，不要寫進本檔（會進 git）。
+# 台股監控空間目前無公開接收端點，url 填接收服務（relay）後再開 enabled。
+enabled = false
+url = ""
+token = ""
+interval_seconds = 1
+
 [adr]
 enabled = true      # 台積電 ADR 換算：背景每 60 秒抓 Yahoo TSM + TWD=X（Investing 403）（XQ DDE 不提供海外資訊輸出）
 interval_seconds = 60
